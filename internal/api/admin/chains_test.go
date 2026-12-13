@@ -186,17 +186,27 @@ func TestAdminChainsTokensAndSettingsFlow(t *testing.T) {
 		t.Fatalf("expected optimism USDC in live registry, got cm=%+v tm=%+v err=%v", cm, tm, err)
 	}
 
-	// 4. Update global FX fixed override & preview rate
+	// 4. Update global FX fixed override & preview rate + scanner intervals
 	rr = doReq(http.MethodPatch, "/settings", map[string]any{
-		"rate_markup_bps":      100,
-		"rate_fixed_overrides": map[string]string{"CNY": "7.25"},
-		"overrides_set":        true,
+		"rate_markup_bps":               100,
+		"rate_fixed_overrides":          map[string]string{"CNY": "7.25"},
+		"overrides_set":                 true,
+		"scanner_interval_seconds":      10,
+		"scanner_idle_interval_seconds": 5, // below active -> clamped to 10
 	}, sessCookie, csrf)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("update settings failed: %d %s", rr.Code, rr.Body.String())
 	}
 	if settingsReloaded != 1 {
 		t.Fatalf("expected settingsReloaded=1, got %d", settingsReloaded)
+	}
+	var settingsResp struct {
+		ScannerIntervalSeconds     int `json:"scanner_interval_seconds"`
+		ScannerIdleIntervalSeconds int `json:"scanner_idle_interval_seconds"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &settingsResp)
+	if settingsResp.ScannerIntervalSeconds != 10 || settingsResp.ScannerIdleIntervalSeconds != 10 {
+		t.Fatalf("expected scanner intervals 10/10 after clamping, got %+v", settingsResp)
 	}
 
 	rr = doReq(http.MethodPost, "/settings/rate-preview", map[string]any{

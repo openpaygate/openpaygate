@@ -1,0 +1,51 @@
+name: openpaygate-live
+
+# Zero-port-conflict, zero-local-build mainnet stack for 1C1G VPS (can co-host with openpaygate-demo).
+# Exposes NO host ports (80/443 untouched); routes traffic securely via Cloudflare Tunnel.
+
+services:
+  openpaygate:
+    image: ${OPENPAYGATE_IMAGE:-ghcr.io/openpaygate/openpaygate:latest}
+    env_file:
+      - .env
+    environment:
+      - DEPLOYMENT_MODE=self_hosted
+      - DEMO_MODE=false
+      - HTTP_ADDR=:8080
+      - APP_BASE_URL=https://${APP_DOMAIN}
+      - DB_DRIVER=sqlite
+      - DB_DSN=/data/openpaygate.db
+      - TRUSTED_PROXY=true
+      - SESSION_COOKIE_SECURE=true
+    volumes:
+      - live_data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    networks:
+      - live_internal
+    healthcheck:
+      test: ["CMD", "/openpaygate", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    depends_on:
+      - openpaygate
+    command: ["tunnel", "--no-autoupdate", "run", "--token", "${CLOUDFLARE_TUNNEL_TOKEN}"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    networks:
+      - live_internal
+
+networks:
+  live_internal:
+    driver: bridge
+
+volumes:
+  live_data:

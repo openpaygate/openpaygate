@@ -263,8 +263,17 @@ func runServe() error {
 			scanners = append(scanners, sc)
 		}
 	}
-	scanMgr := scanner.NewManager(st, settleSvc, scanners, 4*time.Second)
+	scanInterval := time.Duration(rtSettings.ScannerIntervalSeconds) * time.Second
+	scanIdleInterval := time.Duration(rtSettings.ScannerIdleIntervalSeconds) * time.Second
+	if cfg.DemoMode {
+		if rawSettings, rErr := st.GetSystemSettings(ctx); rErr == nil && strings.TrimSpace(rawSettings[admin.SettingScannerIdleIntervalSeconds]) == "" {
+			scanIdleInterval = scanInterval
+		}
+	}
+	scanMgr := scanner.NewManager(st, settleSvc, scanners, scanInterval)
+	scanMgr.SetIntervals(scanInterval, scanIdleInterval)
 	orderSvc.SetActiveChainChecker(scanMgr.HasChain)
+	orderSvc.SetOrderActivatedHandler(scanMgr.NudgeChain)
 
 	// HTTP Router + Embedded Vite SPA
 	v1Handler := v1.NewHandler(st, orderSvc, cfg.MasterKey, cfg.AppBaseURL)
@@ -286,7 +295,16 @@ func runServe() error {
 		}
 		rateProv.UpdateOptions(rs.RateMarkupBps, rs.RateFixedOverrides)
 		tgNotifier.Update(rs.TelegramEnabled, rs.TelegramBotToken, rs.TelegramChatID)
-		logger.Info("system settings hot-reloaded", "rate_markup_bps", rs.RateMarkupBps, "telegram_enabled", rs.TelegramEnabled)
+		scanMgr.SetIntervals(
+			time.Duration(rs.ScannerIntervalSeconds)*time.Second,
+			time.Duration(rs.ScannerIdleIntervalSeconds)*time.Second,
+		)
+		logger.Info("system settings hot-reloaded",
+			"rate_markup_bps", rs.RateMarkupBps,
+			"telegram_enabled", rs.TelegramEnabled,
+			"scanner_interval_seconds", rs.ScannerIntervalSeconds,
+			"scanner_idle_interval_seconds", rs.ScannerIdleIntervalSeconds,
+		)
 	})
 	adminHandler.SetChainReloadHandler(func(chainID string) {
 		reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -414,9 +432,9 @@ func seedChainConfigsIfEmpty(ctx context.Context, st domain.Store, cfg *config.C
 	if err != nil {
 		return err
 	}
-	existingSet := make(map[string]bool, len(existing))
+	existingByID := make(map[string]*domain.ChainConfig, len(existing))
 	for _, c := range existing {
-		existingSet[c.ChainID] = true
+		existingByID[c.ChainID] = c
 	}
 
 	envRPC := map[string][]string{
@@ -430,10 +448,28 @@ func seedChainConfigsIfEmpty(ctx context.Context, st domain.Store, cfg *config.C
 	}
 	now := time.Now().UTC()
 	for idx, cm := range chain.DefaultChains() {
-		if existingSet[cm.ID] {
+		urls := envRPC[cm.ID]
+		if cur, exists := existingByID[cm.ID]; exists {
+			if !cur.IsEnabled && len(cur.RPCURLs) == 0 && len(urls) > 0 {
+				cur.RPCURLs = urls
+				cur.IsEnabled = true
+				cur.UpdatedAt = now
+				if cm.ID == "tron" && cfg.TronAPIKey != "" && cur.APIKeyEnc == "" {
+					enc, err := security.EncryptAESGCM(cfg.MasterKey, []byte(cfg.TronAPIKey))
+					if err != nil {
+						return err
+					}
+					cur.APIKeyEnc = enc
+				}
+				if err := st.UpsertChainConfig(ctx, cur); err != nil {
+					return err
+				}
+				slog.Info("backfilled empty chain RPC configuration from environment", "chain", cm.ID, "rpc_count", len(urls))
+			} else if len(cur.RPCURLs) > 0 && len(urls) > 0 {
+				slog.Info("chain RPC already configured in database; keeping admin database configuration", "chain", cm.ID)
+			}
 			continue
 		}
-		urls := envRPC[cm.ID]
 		apiKeyEnc := ""
 		if cm.ID == "tron" && cfg.TronAPIKey != "" {
 			enc, err := security.EncryptAESGCM(cfg.MasterKey, []byte(cfg.TronAPIKey))
@@ -495,9 +531,6 @@ func seedSystemSettingsIfEmpty(ctx context.Context, st domain.Store, cfg *config
 	if err != nil {
 		return err
 	}
-	if len(existing) > 0 {
-		return nil
-	}
 	overrides := make(map[string]string, len(cfg.RateFixedOverrides))
 	for k, v := range cfg.RateFixedOverrides {
 		overrides[k] = v.String()
@@ -517,13 +550,42 @@ func seedSystemSettingsIfEmpty(ctx context.Context, st domain.Store, cfg *config
 		tgEnabled = "true"
 	}
 
-	return st.SetSystemSettings(ctx, map[string]string{
-		admin.SettingRateMarkupBps:       strconv.Itoa(cfg.RateMarkupBps),
-		admin.SettingRateFixedOverrides:  string(overridesJSON),
-		admin.SettingTelegramEnabled:     tgEnabled,
-		admin.SettingTelegramBotTokenEnc: tgEnc,
-		admin.SettingTelegramChatID:      cfg.TelegramChatID,
-	})
+	scanInterval := cfg.ScannerIntervalSeconds
+	if scanInterval <= 0 {
+		scanInterval = 4
+	}
+	scanIdleInterval := cfg.ScannerIdleIntervalSeconds
+	if scanIdleInterval <= 0 {
+		if cfg.DemoMode {
+			scanIdleInterval = scanInterval
+		} else {
+			scanIdleInterval = 15
+		}
+	}
+	if scanIdleInterval < scanInterval {
+		scanIdleInterval = scanInterval
+	}
+
+	defaults := map[string]string{
+		admin.SettingRateMarkupBps:              strconv.Itoa(cfg.RateMarkupBps),
+		admin.SettingRateFixedOverrides:         string(overridesJSON),
+		admin.SettingTelegramEnabled:            tgEnabled,
+		admin.SettingTelegramBotTokenEnc:        tgEnc,
+		admin.SettingTelegramChatID:             cfg.TelegramChatID,
+		admin.SettingScannerIntervalSeconds:     strconv.Itoa(scanInterval),
+		admin.SettingScannerIdleIntervalSeconds: strconv.Itoa(scanIdleInterval),
+	}
+
+	missing := make(map[string]string)
+	for k, v := range defaults {
+		if _, ok := existing[k]; !ok {
+			missing[k] = v
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return st.SetSystemSettings(ctx, missing)
 }
 
 func isPublicHTTPSURL(raw string) bool {

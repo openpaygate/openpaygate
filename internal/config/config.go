@@ -38,6 +38,8 @@ type Config struct {
 	TelegramBotToken           string
 	TelegramChatID             string
 	LogLevel                   string
+	ScannerIntervalSeconds     int
+	ScannerIdleIntervalSeconds int
 	DemoMode                   bool
 	DemoFaucetURL              string
 	DemoResetHours             int
@@ -81,6 +83,32 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	demoMode := strings.EqualFold(os.Getenv("DEMO_MODE"), "true")
+
+	scannerIntervalSeconds := 4
+	if raw := strings.TrimSpace(os.Getenv("SCANNER_INTERVAL_SECONDS")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 60 {
+			return nil, fmt.Errorf("invalid SCANNER_INTERVAL_SECONDS %q: must be integer between 1 and 60", raw)
+		}
+		scannerIntervalSeconds = v
+	}
+
+	scannerIdleIntervalSeconds := 15
+	if demoMode {
+		scannerIdleIntervalSeconds = scannerIntervalSeconds
+	}
+	if raw := strings.TrimSpace(os.Getenv("SCANNER_IDLE_INTERVAL_SECONDS")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 300 {
+			return nil, fmt.Errorf("invalid SCANNER_IDLE_INTERVAL_SECONDS %q: must be integer between 1 and 300", raw)
+		}
+		scannerIdleIntervalSeconds = v
+	}
+	if scannerIdleIntervalSeconds < scannerIntervalSeconds {
+		scannerIdleIntervalSeconds = scannerIntervalSeconds
+	}
+
 	demoResetHours := 6
 	if raw := strings.TrimSpace(os.Getenv("DEMO_RESET_HOURS")); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
@@ -94,10 +122,35 @@ func Load() (*Config, error) {
 		}
 	}
 
+	appBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
+	if appBaseURL == "" {
+		if domain := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_DOMAIN")), "/"); domain != "" {
+			if strings.HasPrefix(strings.ToLower(domain), "http://") || strings.HasPrefix(strings.ToLower(domain), "https://") {
+				appBaseURL = domain
+			} else {
+				appBaseURL = "https://" + domain
+			}
+		} else {
+			appBaseURL = "http://localhost:8080"
+		}
+	}
+
+	sessionCookieSecure := strings.HasPrefix(strings.ToLower(appBaseURL), "https://")
+	if rawSecure := strings.TrimSpace(os.Getenv("SESSION_COOKIE_SECURE")); rawSecure != "" {
+		switch {
+		case strings.EqualFold(rawSecure, "true"):
+			sessionCookieSecure = true
+		case strings.EqualFold(rawSecure, "false"):
+			sessionCookieSecure = false
+		default:
+			return nil, fmt.Errorf("invalid SESSION_COOKIE_SECURE %q: must be true or false", rawSecure)
+		}
+	}
+
 	return &Config{
 		DeploymentMode:      mode,
 		HTTPAddr:            getEnvDefault("HTTP_ADDR", ":8080"),
-		AppBaseURL:          strings.TrimRight(getEnvDefault("APP_BASE_URL", "http://localhost:8080"), "/"),
+		AppBaseURL:          appBaseURL,
 		MasterKey:           masterKey,
 		UsingExampleKey:     strings.EqualFold(masterKeyHex, DefaultExampleMasterKeyHex),
 		DBDriver:            driver,
@@ -113,13 +166,15 @@ func Load() (*Config, error) {
 		RateMarkupBps:       rateMarkupBps,
 		RateFixedOverrides:  rateOverrides,
 		WebhookAllowHTTP:    strings.EqualFold(os.Getenv("WEBHOOK_ALLOW_HTTP"), "true"),
-		SessionCookieSecure: !strings.EqualFold(os.Getenv("SESSION_COOKIE_SECURE"), "false"),
+		SessionCookieSecure: sessionCookieSecure,
 		TrustedProxy:        strings.EqualFold(os.Getenv("TRUSTED_PROXY"), "true"),
 		MetricsToken:        strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
 		TelegramBotToken:           strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
 		TelegramChatID:             strings.TrimSpace(os.Getenv("TELEGRAM_CHAT_ID")),
 		LogLevel:                   getEnvDefault("LOG_LEVEL", "info"),
-		DemoMode:                   strings.EqualFold(os.Getenv("DEMO_MODE"), "true"),
+		ScannerIntervalSeconds:     scannerIntervalSeconds,
+		ScannerIdleIntervalSeconds: scannerIdleIntervalSeconds,
+		DemoMode:                   demoMode,
 		DemoFaucetURL:              strings.TrimRight(getEnvDefault("DEMO_FAUCET_URL", "http://faucet:8546"), "/"),
 		DemoResetHours:             demoResetHours,
 		DemoRateLimitRPM:           demoRateLimitRPM,

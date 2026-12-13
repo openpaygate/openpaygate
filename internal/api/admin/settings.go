@@ -18,21 +18,25 @@ import (
 )
 
 const (
-	SettingRateMarkupBps       = "rate_markup_bps"
-	SettingRateFixedOverrides  = "rate_fixed_overrides"
-	SettingTelegramEnabled     = "telegram_enabled"
-	SettingTelegramBotTokenEnc = "telegram_bot_token_enc"
-	SettingTelegramChatID      = "telegram_chat_id"
+	SettingRateMarkupBps              = "rate_markup_bps"
+	SettingRateFixedOverrides         = "rate_fixed_overrides"
+	SettingTelegramEnabled            = "telegram_enabled"
+	SettingTelegramBotTokenEnc        = "telegram_bot_token_enc"
+	SettingTelegramChatID             = "telegram_chat_id"
+	SettingScannerIntervalSeconds     = "scanner_interval_seconds"
+	SettingScannerIdleIntervalSeconds = "scanner_idle_interval_seconds"
 )
 
 // RuntimeSettings represents the parsed operational settings stored in system_settings.
 type RuntimeSettings struct {
-	RateMarkupBps      int
-	RateFixedOverrides map[string]decimal.Decimal
-	TelegramEnabled    bool
-	TelegramBotToken   string
-	TelegramChatID     string
-	HasTelegramToken   bool
+	RateMarkupBps              int
+	RateFixedOverrides         map[string]decimal.Decimal
+	TelegramEnabled            bool
+	TelegramBotToken           string
+	TelegramChatID             string
+	HasTelegramToken           bool
+	ScannerIntervalSeconds     int
+	ScannerIdleIntervalSeconds int
 }
 
 // LoadRuntimeSettings reads and decrypts operational settings from the store.
@@ -42,7 +46,9 @@ func LoadRuntimeSettings(ctx context.Context, st domain.Store, masterKey []byte)
 		return nil, err
 	}
 	res := &RuntimeSettings{
-		RateFixedOverrides: make(map[string]decimal.Decimal),
+		RateFixedOverrides:         make(map[string]decimal.Decimal),
+		ScannerIntervalSeconds:     4,
+		ScannerIdleIntervalSeconds: 15,
 	}
 	if v := strings.TrimSpace(raw[SettingRateMarkupBps]); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -67,6 +73,19 @@ func LoadRuntimeSettings(ctx context.Context, st domain.Store, masterKey []byte)
 			res.TelegramBotToken = strings.TrimSpace(string(plain))
 		}
 	}
+	if v := strings.TrimSpace(raw[SettingScannerIntervalSeconds]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 60 {
+			res.ScannerIntervalSeconds = n
+		}
+	}
+	if v := strings.TrimSpace(raw[SettingScannerIdleIntervalSeconds]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 300 {
+			res.ScannerIdleIntervalSeconds = n
+		}
+	}
+	if res.ScannerIdleIntervalSeconds < res.ScannerIntervalSeconds {
+		res.ScannerIdleIntervalSeconds = res.ScannerIntervalSeconds
+	}
 	return res, nil
 }
 
@@ -81,22 +100,26 @@ func (h *Handler) getSystemSettings(w http.ResponseWriter, r *http.Request) {
 		overrides[k] = v.String()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"rate_markup_bps":      rs.RateMarkupBps,
-		"rate_fixed_overrides": overrides,
-		"telegram_enabled":     rs.TelegramEnabled,
-		"telegram_chat_id":     rs.TelegramChatID,
-		"has_telegram_token":   rs.HasTelegramToken,
+		"rate_markup_bps":               rs.RateMarkupBps,
+		"rate_fixed_overrides":          overrides,
+		"telegram_enabled":              rs.TelegramEnabled,
+		"telegram_chat_id":              rs.TelegramChatID,
+		"has_telegram_token":            rs.HasTelegramToken,
+		"scanner_interval_seconds":      rs.ScannerIntervalSeconds,
+		"scanner_idle_interval_seconds": rs.ScannerIdleIntervalSeconds,
 	})
 }
 
 func (h *Handler) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RateMarkupBps      *int              `json:"rate_markup_bps"`
-		RateFixedOverrides map[string]string `json:"rate_fixed_overrides"`
-		OverridesSet       bool              `json:"overrides_set"`
-		TelegramEnabled    *bool             `json:"telegram_enabled"`
-		TelegramBotToken   *string           `json:"telegram_bot_token"` // nil = keep, "" = clear, non-empty = update
-		TelegramChatID     *string           `json:"telegram_chat_id"`
+		RateMarkupBps              *int              `json:"rate_markup_bps"`
+		RateFixedOverrides         map[string]string `json:"rate_fixed_overrides"`
+		OverridesSet               bool              `json:"overrides_set"`
+		TelegramEnabled            *bool             `json:"telegram_enabled"`
+		TelegramBotToken           *string           `json:"telegram_bot_token"` // nil = keep, "" = clear, non-empty = update
+		TelegramChatID             *string           `json:"telegram_chat_id"`
+		ScannerIntervalSeconds     *int              `json:"scanner_interval_seconds"`
+		ScannerIdleIntervalSeconds *int              `json:"scanner_idle_interval_seconds"`
 	}
 	if err := httputil.DecodeJSON(w, r, &req, 32<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -150,6 +173,35 @@ func (h *Handler) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			updates[SettingTelegramBotTokenEnc] = enc
+		}
+	}
+	if req.ScannerIntervalSeconds != nil || req.ScannerIdleIntervalSeconds != nil {
+		cur, err := LoadRuntimeSettings(r.Context(), h.store, h.masterKey)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		active := cur.ScannerIntervalSeconds
+		idle := cur.ScannerIdleIntervalSeconds
+		if req.ScannerIntervalSeconds != nil {
+			if *req.ScannerIntervalSeconds < 1 || *req.ScannerIntervalSeconds > 60 {
+				writeErr(w, http.StatusBadRequest, "scanner_interval_seconds must be between 1 and 60")
+				return
+			}
+			active = *req.ScannerIntervalSeconds
+			updates[SettingScannerIntervalSeconds] = strconv.Itoa(active)
+		}
+		if req.ScannerIdleIntervalSeconds != nil {
+			if *req.ScannerIdleIntervalSeconds < 1 || *req.ScannerIdleIntervalSeconds > 300 {
+				writeErr(w, http.StatusBadRequest, "scanner_idle_interval_seconds must be between 1 and 300")
+				return
+			}
+			idle = *req.ScannerIdleIntervalSeconds
+			updates[SettingScannerIdleIntervalSeconds] = strconv.Itoa(idle)
+		}
+		if idle < active {
+			idle = active
+			updates[SettingScannerIdleIntervalSeconds] = strconv.Itoa(idle)
 		}
 	}
 

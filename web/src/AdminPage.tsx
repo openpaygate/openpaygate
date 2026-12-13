@@ -518,6 +518,8 @@ export default function AdminPage({
   const [tgBotToken, setTgBotToken] = useState('');
   const [tgChatID, setTgChatID] = useState('');
   const [hasTgToken, setHasTgToken] = useState(false);
+  const [scannerIntervalSec, setScannerIntervalSec] = useState('4');
+  const [scannerIdleIntervalSec, setScannerIdleIntervalSec] = useState('15');
   const [previewFiat, setPreviewFiat] = useState('CNY');
   const [previewAmount, setPreviewAmount] = useState('100');
   const [ratePreview, setRatePreview] = useState<{
@@ -673,6 +675,8 @@ export default function AdminPage({
             setTgEnabled(Boolean(r.data.telegram_enabled));
             setTgChatID(r.data.telegram_chat_id || '');
             setHasTgToken(Boolean(r.data.has_telegram_token));
+            setScannerIntervalSec(String(r.data.scanner_interval_seconds ?? 4));
+            setScannerIdleIntervalSec(String(r.data.scanner_idle_interval_seconds ?? 15));
           }));
           break;
         case 'projects':
@@ -1346,6 +1350,44 @@ export default function AdminPage({
     }
   };
 
+  const saveScannerSettings = async () => {
+    const active = parseInt(scannerIntervalSec, 10);
+    const idle = parseInt(scannerIdleIntervalSec, 10);
+    if (Number.isNaN(active) || active < 1 || active > 60) {
+      return showToast(
+        'error',
+        lang === 'zh' ? '活跃扫块间隔必须在 1 到 60 秒之间' : 'Active scan interval must be between 1 and 60 seconds'
+      );
+    }
+    if (Number.isNaN(idle) || idle < 1 || idle > 300) {
+      return showToast(
+        'error',
+        lang === 'zh' ? '空闲轮询间隔必须在 1 到 300 秒之间' : 'Idle polling interval must be between 1 and 300 seconds'
+      );
+    }
+    const effectiveIdle = Math.max(idle, active);
+    if (effectiveIdle !== idle) {
+      setScannerIdleIntervalSec(String(effectiveIdle));
+    }
+    if (
+      !(await apiMutate(
+        '/admin/api/settings',
+        'PATCH',
+        {
+          scanner_interval_seconds: active,
+          scanner_idle_interval_seconds: effectiveIdle,
+        },
+        'Failed to save scanner settings'
+      ))
+    )
+      return;
+    showToast(
+      'success',
+      lang === 'zh' ? '扫块频率配置已保存并立即热生效' : 'Scanner interval settings saved & hot-reloaded'
+    );
+    await refreshResources(['settings']);
+  };
+
   const projectNameMap = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of projects) m.set(p.ID, p.Name);
@@ -1527,7 +1569,11 @@ export default function AdminPage({
   const onboardingDoneCount = onboardingSteps.filter((s) => s.done).length;
   const showOnboarding = !onboardingDismissed && onboardingDoneCount < onboardingSteps.length;
 
-  const degradedScanners = useMemo(() => scanners.filter((s) => s.status !== 'healthy' || s.lag_blocks > 50), [scanners]);
+  const scannerLagLimit = (chain: string) => (chain.toLowerCase() === 'base' ? 250 : 50);
+  const degradedScanners = useMemo(
+    () => scanners.filter((s) => s.status !== 'healthy' || s.lag_blocks > scannerLagLimit(s.chain)),
+    [scanners]
+  );
   const failedWebhooksCount = useMemo(() => webhooks.filter((w) => w.Status === 'failed').length, [webhooks]);
 
   const liveInspectedOrder = useMemo(
@@ -1927,7 +1973,7 @@ export default function AdminPage({
                           <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                             Cursor: {s.scanned_block} / Latest: {s.latest_block}
                           </div>
-                          <div className="mono" style={{ fontSize: 11.5, color: s.lag_blocks > 50 ? 'var(--warn)' : 'var(--muted)', marginTop: 3 }}>
+                          <div className="mono" style={{ fontSize: 11.5, color: s.lag_blocks > scannerLagLimit(s.chain) ? 'var(--warn)' : 'var(--muted)', marginTop: 3 }}>
                             Lag: {s.lag_blocks} blocks
                           </div>
                           {s.last_error && (
@@ -2799,6 +2845,68 @@ export default function AdminPage({
                     </button>
                     <button className="btn btn-secondary" disabled={demoMode || tgTesting} onClick={sendTestTelegram}>
                       {tgTesting ? (lang === 'zh' ? '发送中...' : 'Sending...') : (lang === 'zh' ? '发送测试消息' : 'Send Test Alert')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h3 className="panel-title">
+                      {lang === 'zh' ? '扫块频率与空闲降频' : 'Scanner Polling & Idle Backoff'}
+                    </h3>
+                    <div className="panel-subtitle">
+                      {lang === 'zh'
+                        ? '调整有订单时的活跃扫块间隔与无待收款订单时的空闲降频间隔，保存后立即热生效'
+                        : 'Configure active scan cadence and idle backoff interval when no orders are pending (hot-reloads immediately)'}
+                    </div>
+                  </div>
+                  <span className="badge badge-neutral mono">
+                    {scannerIntervalSec || '4'}s / {Math.max(parseInt(scannerIdleIntervalSec || '15', 10) || 15, parseInt(scannerIntervalSec || '4', 10) || 4)}s
+                  </span>
+                </div>
+                <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  <div className="field">
+                    <label>
+                      {lang === 'zh'
+                        ? '活跃扫块间隔（秒，1 ~ 60，存在待收款订单或追块时生效）'
+                        : 'Active Scan Interval (seconds, 1..60, when orders are pending or catching up)'}
+                    </label>
+                    <input
+                      className="input mono"
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={scannerIntervalSec}
+                      onChange={(e) => setScannerIntervalSec(e.target.value)}
+                      style={{ maxWidth: 160 }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>
+                      {lang === 'zh'
+                        ? '空闲降频间隔（秒，1 ~ 300，无活跃订单且已追平最新块时生效；新订单激活时 0ms 唤醒）'
+                        : 'Idle Polling Interval (seconds, 1..300, when idle & caught up; wakes in 0ms on new order)'}
+                    </label>
+                    <input
+                      className="input mono"
+                      type="number"
+                      min={1}
+                      max={300}
+                      value={scannerIdleIntervalSec}
+                      onChange={(e) => setScannerIdleIntervalSec(e.target.value)}
+                      style={{ maxWidth: 160 }}
+                    />
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>
+                    {lang === 'zh'
+                      ? '提示：默认活跃 4 秒 / 空闲 15 秒可节省 70%+ 免费 RPC 额度；若空闲间隔小于活跃间隔，保存时将自动钳制为活跃间隔。'
+                      : 'Tip: Default 4s active / 15s idle reduces free RPC usage by 70%+. If idle interval is below active interval, it will be clamped to the active interval.'}
+                  </div>
+                  <div>
+                    <button className="btn btn-primary" disabled={demoMode} onClick={saveScannerSettings}>
+                      {lang === 'zh' ? '保存扫块配置' : 'Save Scanner Settings'}
                     </button>
                   </div>
                 </div>
