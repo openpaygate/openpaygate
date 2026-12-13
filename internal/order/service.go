@@ -36,6 +36,7 @@ type Service struct {
 	quota              domain.QuotaGuard
 	webhookAllowHTTP   bool
 	activeChainChecker func(chainID string) bool
+	onOrderActivated   func(chainID string)
 	hub                *events.OrderHub
 	walletSeq          atomic.Uint64
 }
@@ -51,6 +52,7 @@ func NewService(store domain.Store, rates domain.RateProvider, locker domain.Loc
 }
 
 func (s *Service) SetActiveChainChecker(fn func(chainID string) bool) { s.activeChainChecker = fn }
+func (s *Service) SetOrderActivatedHandler(fn func(chainID string))   { s.onOrderActivated = fn }
 func (s *Service) SetOrderHub(hub *events.OrderHub)                   { s.hub = hub }
 
 func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain.Order, error) {
@@ -203,6 +205,9 @@ func (s *Service) assignPaymentChannel(ctx context.Context, o *domain.Order, bas
 		w := wallets[(startIdx+offset)%len(wallets)]
 		err := s.tryAssignWallet(ctx, o, baseUSD, cm, tm, w, isCreate)
 		if err == nil {
+			if s.onOrderActivated != nil {
+				s.onOrderActivated(cm.ID)
+			}
 			return nil
 		}
 		if errors.Is(err, domain.ErrFingerprintExhausted) {

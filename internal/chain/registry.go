@@ -72,7 +72,7 @@ var defaultChains = []ChainMeta{
 	{
 		ID: "bsc", Name: "BNB Smart Chain", Family: FamilyEVM, TokenStandard: "BEP-20", EVMChainID: 56,
 		ExplorerTxBaseURL: "https://bscscan.com/tx/", ExplorerTokenBaseURL: "https://bscscan.com/token/",
-		RequiredConfirmations: 15, ReorgLookbackBlocks: 20, MaxScanBlockRange: 200, IsEnabled: true,
+		RequiredConfirmations: 15, ReorgLookbackBlocks: 20, MaxScanBlockRange: 80, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
 			"USDT": {Symbol: "USDT", ContractAddress: "0x55d398326f99059ff775485246999027b3197955", Decimals: 18, IsEnabled: true},
 			"USDC": {Symbol: "USDC", ContractAddress: "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", Decimals: 18, IsEnabled: true},
@@ -81,7 +81,7 @@ var defaultChains = []ChainMeta{
 	{
 		ID: "base", Name: "Base", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 8453,
 		ExplorerTxBaseURL: "https://basescan.org/tx/", ExplorerTokenBaseURL: "https://basescan.org/token/",
-		RequiredConfirmations: 12, ReorgLookbackBlocks: 20, MaxScanBlockRange: 200, IsEnabled: true,
+		RequiredConfirmations: 20, ReorgLookbackBlocks: 30, MaxScanBlockRange: 80, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
 			"USDC": {Symbol: "USDC", ContractAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", Decimals: 6, IsEnabled: true},
 		},
@@ -89,7 +89,7 @@ var defaultChains = []ChainMeta{
 	{
 		ID: "polygon", Name: "Polygon PoS", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 137,
 		ExplorerTxBaseURL: "https://polygonscan.com/tx/", ExplorerTokenBaseURL: "https://polygonscan.com/token/",
-		RequiredConfirmations: 30, ReorgLookbackBlocks: 64, MaxScanBlockRange: 200, IsEnabled: true,
+		RequiredConfirmations: 20, ReorgLookbackBlocks: 64, MaxScanBlockRange: 80, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
 			"USDT0": {Symbol: "USDT0", Aliases: []string{"USDT"}, ContractAddress: "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", Decimals: 6, IsEnabled: true},
 			"USDC":  {Symbol: "USDC", ContractAddress: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", Decimals: 6, IsEnabled: true},
@@ -98,7 +98,7 @@ var defaultChains = []ChainMeta{
 	{
 		ID: "arbitrum", Name: "Arbitrum One", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 42161,
 		ExplorerTxBaseURL: "https://arbiscan.io/tx/", ExplorerTokenBaseURL: "https://arbiscan.io/token/",
-		RequiredConfirmations: 12, ReorgLookbackBlocks: 20, MaxScanBlockRange: 200, IsEnabled: true,
+		RequiredConfirmations: 12, ReorgLookbackBlocks: 20, MaxScanBlockRange: 80, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
 			"USDT0": {Symbol: "USDT0", Aliases: []string{"USDT"}, ContractAddress: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", Decimals: 6, IsEnabled: true},
 			"USDC":  {Symbol: "USDC", ContractAddress: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", Decimals: 6, IsEnabled: true},
@@ -107,7 +107,7 @@ var defaultChains = []ChainMeta{
 	{
 		ID: "ethereum", Name: "Ethereum", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 1,
 		ExplorerTxBaseURL: "https://etherscan.io/tx/", ExplorerTokenBaseURL: "https://etherscan.io/token/",
-		RequiredConfirmations: 12, ReorgLookbackBlocks: 12, MaxScanBlockRange: 100, IsEnabled: true,
+		RequiredConfirmations: 12, ReorgLookbackBlocks: 12, MaxScanBlockRange: 80, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
 			"USDT": {Symbol: "USDT", ContractAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7", Decimals: 6, IsEnabled: true},
 			"USDC": {Symbol: "USDC", ContractAddress: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", Decimals: 6, IsEnabled: true},

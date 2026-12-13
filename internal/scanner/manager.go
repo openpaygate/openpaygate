@@ -27,14 +27,16 @@ type workerHandle struct {
 	scanner domain.ChainScanner
 	cancel  context.CancelFunc
 	done    chan struct{}
+	nudge   chan struct{}
 }
 
 // Manager orchestrates independent per-chain scanner goroutines with chunked catch-up,
 // live per-chain hot-reload, and graceful shutdown.
 type Manager struct {
-	store    domain.Store
-	handler  domain.TransferHandler
-	interval time.Duration
+	store        domain.Store
+	handler      domain.TransferHandler
+	interval     time.Duration
+	idleInterval time.Duration
 
 	reloadMu sync.Mutex // serializes ReloadChain calls to prevent duplicate worker leaks
 	mu       sync.RWMutex
@@ -56,8 +58,73 @@ func NewManager(store domain.Store, handler domain.TransferHandler, scanners []d
 		h[sc.ChainID()] = ChainHealth{Chain: sc.ChainID(), Status: "idle"}
 	}
 	return &Manager{
-		store: store, handler: handler, interval: interval,
+		store: store, handler: handler, interval: interval, idleInterval: interval,
 		pending: pending, workers: make(map[string]*workerHandle), health: h,
+	}
+}
+
+// SetIdleInterval configures the polling interval used when a chain has no active watched
+// addresses and is caught up with the latest block. Values below the active interval are clamped.
+func (m *Manager) SetIdleInterval(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d < m.interval {
+		d = m.interval
+	}
+	m.idleInterval = d
+}
+
+// SetIntervals atomically updates both active and idle polling intervals and nudges
+// running workers so updated intervals take effect immediately.
+func (m *Manager) SetIntervals(active, idle time.Duration) {
+	if active <= 0 {
+		active = 4 * time.Second
+	}
+	if idle < active {
+		idle = active
+	}
+	m.mu.Lock()
+	m.interval = active
+	m.idleInterval = idle
+	nudges := make([]chan struct{}, 0, len(m.workers))
+	for _, h := range m.workers {
+		nudges = append(nudges, h.nudge)
+	}
+	m.mu.Unlock()
+
+	for _, ch := range nudges {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (m *Manager) currentIntervals() (active, idle time.Duration) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	active = m.interval
+	if active <= 0 {
+		active = 4 * time.Second
+	}
+	idle = m.idleInterval
+	if idle < active {
+		idle = active
+	}
+	return active, idle
+}
+
+// NudgeChain wakes the scanner worker for chainID immediately if it is waiting in idle mode.
+func (m *Manager) NudgeChain(chainID string) {
+	m.mu.RLock()
+	h := m.workers[chainID]
+	m.mu.RUnlock()
+	if h == nil {
+		return
+	}
+	select {
+	case h.nudge <- struct{}{}:
+	default:
 	}
 }
 
@@ -148,11 +215,12 @@ func (m *Manager) ReloadChain(chainID string, sc domain.ChainScanner) {
 func (m *Manager) startWorkerLocked(chainID string, sc domain.ChainScanner) {
 	wCtx, cancel := context.WithCancel(m.baseCtx)
 	done := make(chan struct{})
-	m.workers[chainID] = &workerHandle{scanner: sc, cancel: cancel, done: done}
+	nudge := make(chan struct{}, 1)
+	m.workers[chainID] = &workerHandle{scanner: sc, cancel: cancel, done: done, nudge: nudge}
 	m.health[chainID] = ChainHealth{Chain: chainID, Status: "idle"}
 	go func() {
 		defer close(done)
-		m.runChainWorker(wCtx, sc)
+		m.runChainWorker(wCtx, sc, nudge)
 	}()
 }
 
@@ -184,31 +252,54 @@ func (m *Manager) Run(ctx context.Context) {
 	slog.Info("scanner manager stopped cleanly")
 }
 
-func (m *Manager) runChainWorker(ctx context.Context, sc domain.ChainScanner) {
+func (m *Manager) runChainWorker(ctx context.Context, sc domain.ChainScanner, nudge <-chan struct{}) {
 	chainID := sc.ChainID()
-	slog.Info("scanner worker started", "chain", chainID, "interval", m.interval)
+	initActive, initIdle := m.currentIntervals()
+	slog.Info("scanner worker started", "chain", chainID, "interval", initActive, "idle_interval", initIdle)
 
-	ticker := time.NewTicker(m.interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(initActive)
+	defer timer.Stop()
 
 	var lastConfirmedTip uint64
 	for {
-		m.scanOnce(ctx, sc, &lastConfirmedTip)
+		// Drain any pending nudge from before this scan starts; nudges arriving
+		// during scanOnce remain buffered so an idle or interval transition wakes immediately.
+		select {
+		case <-nudge:
+		default:
+		}
+
+		active := m.scanOnce(ctx, sc, &lastConfirmedTip)
+		activeInterval, idleInterval := m.currentIntervals()
+		wait := activeInterval
+		if !active {
+			wait = idleInterval
+		}
+
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(wait)
+
 		select {
 		case <-ctx.Done():
 			slog.Info("scanner worker stopped", "chain", chainID)
 			return
-		case <-ticker.C:
+		case <-timer.C:
+		case <-nudge:
 		}
 	}
 }
 
-func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConfirmedTip *uint64) {
+func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConfirmedTip *uint64) bool {
 	chainID := sc.ChainID()
 	now := time.Now().UTC()
 	meta, ok := chain.GetChain(chainID)
 	if !ok {
-		return
+		return false
 	}
 
 	latest, err := sc.GetLatestBlock(ctx)
@@ -216,22 +307,24 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 		slog.Warn("get latest block failed", "chain", chainID, "err", err)
 		metrics.Default.IncCounter("openpaygate_scanner_errors_total", map[string]string{"chain": chainID})
 		m.setHealth(ChainHealth{Chain: chainID, Status: "degraded", LastError: err.Error(), LastScanAt: now})
-		return
+		watchAddrs, wErr := m.store.ListWatchAddresses(ctx, chainID, now)
+		return wErr != nil || len(watchAddrs) > 0
 	}
 
 	cursor, exists, err := m.store.GetScannerCursor(ctx, chainID)
 	if err != nil {
 		slog.Error("get scanner cursor failed", "chain", chainID, "err", err)
-		return
+		return true
 	}
 
 	if !exists {
 		if err := m.store.UpsertScannerCursor(ctx, chainID, latest); err != nil {
 			slog.Error("init scanner cursor failed", "chain", chainID, "err", err)
-			return
+			return true
 		}
 		m.setHealth(ChainHealth{Chain: chainID, Status: "healthy", LatestBlock: latest, ScannedBlock: latest, LastScanAt: now})
-		return
+		watchAddrs, wErr := m.store.ListWatchAddresses(ctx, chainID, now)
+		return wErr != nil || len(watchAddrs) > 0
 	}
 
 	if latest < cursor {
@@ -245,7 +338,7 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 		}
 		if err := m.store.UpsertScannerCursor(ctx, chainID, rewound); err != nil {
 			slog.Error("rewind scanner cursor failed", "chain", chainID, "err", err)
-			return
+			return true
 		}
 		cursor = rewound
 		*lastConfirmedTip = 0
@@ -261,14 +354,19 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 			}
 		}
 		m.setHealth(ChainHealth{Chain: chainID, Status: "healthy", LatestBlock: latest, ScannedBlock: cursor, LastScanAt: now})
-		return
+		watchAddrs, err := m.store.ListWatchAddresses(ctx, chainID, now)
+		if err != nil {
+			slog.Error("list watch addresses failed", "chain", chainID, "err", err)
+			return true
+		}
+		return len(watchAddrs) > 0
 	}
 
 	// Fast path: if there are no active watched addresses, advance cursor in a single DB write.
 	watchAddrs, err := m.store.ListWatchAddresses(ctx, chainID, now)
 	if err != nil {
 		slog.Error("list watch addresses failed", "chain", chainID, "err", err)
-		return
+		return true
 	}
 	if len(watchAddrs) == 0 {
 		if latest != *lastConfirmedTip {
@@ -280,16 +378,16 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 		}
 		if err := m.store.UpsertScannerCursor(ctx, chainID, latest); err != nil {
 			slog.Error("advance idle cursor failed", "chain", chainID, "err", err)
-			return
+			return true
 		}
 		metrics.Default.SetGauge("openpaygate_scanner_lag_blocks", map[string]string{"chain": chainID}, 0)
 		m.setHealth(ChainHealth{Chain: chainID, Status: "healthy", LatestBlock: latest, ScannedBlock: latest, LastScanAt: now})
-		return
+		return false
 	}
 
 	maxRange := meta.MaxScanBlockRange
 	if maxRange == 0 {
-		maxRange = 200
+		maxRange = 80
 	}
 
 	from := cursor + 1
@@ -299,13 +397,13 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 
 	for from <= latest {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		// Refresh watched addresses per chunk so newly created orders during catch-up are never missed.
 		watchAddrs, err = m.store.ListWatchAddresses(ctx, chainID, time.Now().UTC())
 		if err != nil {
 			slog.Error("list watch addresses failed", "chain", chainID, "err", err)
-			return
+			return true
 		}
 
 		to := min(from+chunk-1, latest)
@@ -318,7 +416,7 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 					slog.Warn("scan chunk failed, backing off and halving range", "chain", chainID, "new_chunk", chunk, "err", err)
 					select {
 					case <-ctx.Done():
-						return
+						return false
 					case <-time.After(backoff):
 						backoff = min(backoff*2, 2*time.Second)
 					}
@@ -327,19 +425,19 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 				slog.Error("scan block range failed", "chain", chainID, "from", from, "to", to, "err", err)
 				metrics.Default.IncCounter("openpaygate_scanner_errors_total", map[string]string{"chain": chainID})
 				m.setHealth(ChainHealth{Chain: chainID, Status: "degraded", LatestBlock: latest, ScannedBlock: scanned, LagBlocks: latest - scanned, LastError: err.Error(), LastScanAt: time.Now().UTC()})
-				return
+				return true
 			}
 			if len(evs) > 0 {
 				if err := m.handler.HandleTransferEvents(ctx, chainID, latest, evs); err != nil {
 					slog.Error("handle transfer events failed", "chain", chainID, "err", err)
-					return
+					return true
 				}
 			}
 		}
 
 		if err := m.store.UpsertScannerCursor(ctx, chainID, to); err != nil {
 			slog.Error("upsert scanner cursor failed", "chain", chainID, "block", to, "err", err)
-			return
+			return true
 		}
 		scanned = to
 		from = to + 1
@@ -358,4 +456,5 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 	}
 	metrics.Default.SetGauge("openpaygate_scanner_lag_blocks", map[string]string{"chain": chainID}, float64(lag))
 	m.setHealth(ChainHealth{Chain: chainID, Status: "healthy", LatestBlock: latest, ScannedBlock: scanned, LagBlocks: lag, LastScanAt: time.Now().UTC()})
+	return len(watchAddrs) > 0 || lag > 0
 }
