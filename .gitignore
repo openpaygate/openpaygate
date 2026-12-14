@@ -13,6 +13,11 @@ openpaygate.exe
 # Environment files
 .env
 .env.local
+examples/cloudflare-worker/.dev.vars
+
+# Wrangler cache
+.wrangler/
+examples/cloudflare-worker/.wrangler/
 
 # Frontend
 web/node_modules/
@@ -23,6 +28,10 @@ docs-site/dist/
 # Foundry sandbox build artifacts
 sandbox/out/
 sandbox/cache/
+
+# Local Go workspace files (never commit)
+go.work
+go.work.sum
 
 # IDE & OS
 .idea/

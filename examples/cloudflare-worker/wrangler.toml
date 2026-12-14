@@ -1,0 +1,23 @@
+name = "openpaygate-webhook-demo"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Reject standard webhooks whose X-Webhook-Timestamp drifts by more than 300 seconds.
+# Set to "0" to disable timestamp skew checking.
+MAX_TIMESTAMP_SKEW_SEC = "300"
+
+# Set to "true" ONLY for quick connectivity smoke tests before configuring secrets.
+# Production/real testing should keep this "false" and configure secrets via `wrangler secret put`.
+ALLOW_UNVERIFIED = "false"
+
+# Set to "true" to enable `?force_status=500` on /webhook and /easypay/notify
+# for testing OpenPayGate's exponential retry schedule and Admin Console manual replay.
+ENABLE_TEST_FAULTS = "false"
+
+# Optional: Bind a Cloudflare KV namespace so received webhook events persist across
+# Worker isolate cold starts and multiple edge PoPs (free tier: 100k reads / 1k writes per day).
+# Create with: npx wrangler kv namespace create WEBHOOK_EVENTS
+[[kv_namespaces]]
+binding = "WEBHOOK_EVENTS"
+id = "7224a5049daf4336b8b4b14d2f1d204c"

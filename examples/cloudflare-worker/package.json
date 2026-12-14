@@ -1,0 +1,13 @@
+{
+  "name": "openpaygate-cloudflare-worker-demo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Cloudflare Workers webhook & EasyPay callback receiver demo for OpenPayGate",
+  "scripts": {
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy",
+    "tail": "npx wrangler tail",
+    "test": "node --test test/index.test.mjs"
+  }
+}

@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local `npx wrangler dev` testing (never commit .dev.vars).
+# For deployed Workers, use `npx wrangler secret put <NAME>`.
+
+WEBHOOK_SECRET=whsec_replace_with_project_webhook_secret
+EASYPAY_SECRET=epsec_replace_with_project_easypay_secret
+INSPECT_TOKEN=replace_with_random_dashboard_token
