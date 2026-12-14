@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/openpaygate/openpaygate/internal/domain"
+	"github.com/openpaygate/openpaygate/pkg/domain"
 )
 
 const (

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,12 +16,12 @@ import (
 	"github.com/shopspring/decimal"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/openpaygate/openpaygate/internal/api/httputil"
-	"github.com/openpaygate/openpaygate/internal/chain"
-	"github.com/openpaygate/openpaygate/internal/domain"
-	"github.com/openpaygate/openpaygate/internal/order"
-	"github.com/openpaygate/openpaygate/internal/security"
-	"github.com/openpaygate/openpaygate/internal/settlement"
+	"github.com/openpaygate/openpaygate/pkg/api/httputil"
+	"github.com/openpaygate/openpaygate/pkg/chain"
+	"github.com/openpaygate/openpaygate/pkg/domain"
+	"github.com/openpaygate/openpaygate/pkg/order"
+	"github.com/openpaygate/openpaygate/pkg/security"
+	"github.com/openpaygate/openpaygate/pkg/settlement"
 )
 
 type Handler struct {
@@ -637,6 +638,10 @@ func (h *Handler) toggleWallet(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) deleteWallet(w http.ResponseWriter, r *http.Request) {
 	if err := h.store.DeleteWalletAddress(r.Context(), "default", chi.URLParam(r, "wallet_id")); err != nil {
+		if errors.Is(err, domain.ErrConflict) {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeErr(w, http.StatusNotFound, "wallet not found")
 		return
 	}

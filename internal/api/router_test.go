@@ -20,14 +20,17 @@ import (
 
 	"github.com/openpaygate/openpaygate/internal/api"
 	"github.com/openpaygate/openpaygate/internal/api/admin"
-	"github.com/openpaygate/openpaygate/internal/api/easypay"
-	v1 "github.com/openpaygate/openpaygate/internal/api/v1"
-	"github.com/openpaygate/openpaygate/internal/order"
-	"github.com/openpaygate/openpaygate/internal/saas"
-	"github.com/openpaygate/openpaygate/internal/security"
-	"github.com/openpaygate/openpaygate/internal/settlement"
-	"github.com/openpaygate/openpaygate/internal/store/sqlite"
+	"github.com/openpaygate/openpaygate/pkg/api/easypay"
+	v1 "github.com/openpaygate/openpaygate/pkg/api/v1"
+	"github.com/openpaygate/openpaygate/pkg/order"
+	"github.com/openpaygate/openpaygate/pkg/security"
+	"github.com/openpaygate/openpaygate/pkg/settlement"
+	"github.com/openpaygate/openpaygate/pkg/store/sqlite"
 )
+
+type noopQuotaGuard struct{}
+
+func (noopQuotaGuard) AllowCreateOrder(_ context.Context, _ string) error { return nil }
 
 type fixedRates struct{}
 
@@ -47,7 +50,7 @@ func TestHTTPAPI_FullIntegration(t *testing.T) {
 	}
 
 	masterKey := bytes.Repeat([]byte{0x42}, 32)
-	orderSvc := order.NewService(st, fixedRates{}, order.NewMemoryLocker(), saas.NewNoopQuotaGuard(), false)
+	orderSvc := order.NewService(st, fixedRates{}, order.NewMemoryLocker(), noopQuotaGuard{}, false)
 	settleSvc := settlement.NewService(st, nil)
 
 	router := api.NewRouter(api.RouterDeps{

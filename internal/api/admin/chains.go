@@ -17,13 +17,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/openpaygate/openpaygate/internal/api/httputil"
-	"github.com/openpaygate/openpaygate/internal/chain"
-	"github.com/openpaygate/openpaygate/internal/domain"
-	"github.com/openpaygate/openpaygate/internal/scanner/evm"
-	"github.com/openpaygate/openpaygate/internal/scanner/solana"
-	"github.com/openpaygate/openpaygate/internal/scanner/tron"
-	"github.com/openpaygate/openpaygate/internal/security"
+	"github.com/openpaygate/openpaygate/pkg/api/httputil"
+	"github.com/openpaygate/openpaygate/pkg/chain"
+	"github.com/openpaygate/openpaygate/pkg/domain"
+	"github.com/openpaygate/openpaygate/pkg/scanner"
+	_ "github.com/openpaygate/openpaygate/pkg/scanner/evm"
+	_ "github.com/openpaygate/openpaygate/pkg/scanner/solana"
+	_ "github.com/openpaygate/openpaygate/pkg/scanner/tron"
+	"github.com/openpaygate/openpaygate/pkg/security"
 )
 
 var (
@@ -63,46 +64,8 @@ func doProbePOST(ctx context.Context, endpoint string, headers map[string]string
 	return json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(out)
 }
 
-// SyncChainRegistry loads all chain_configs and token_configs from DB and atomically replaces the active registry.
-func SyncChainRegistry(ctx context.Context, st domain.Store) error {
-	chains, err := st.ListChainConfigs(ctx)
-	if err != nil || len(chains) == 0 {
-		return err
-	}
-	tokens, err := st.ListTokenConfigs(ctx, "")
-	if err != nil {
-		return err
-	}
-	tokByChain := make(map[string]map[string]chain.TokenMeta, len(chains))
-	for _, t := range tokens {
-		if tokByChain[t.ChainID] == nil {
-			tokByChain[t.ChainID] = make(map[string]chain.TokenMeta)
-		}
-		sym := strings.ToUpper(strings.TrimSpace(t.Symbol))
-		tokByChain[t.ChainID][sym] = chain.TokenMeta{
-			Symbol: sym, Aliases: t.Aliases, ContractAddress: t.ContractAddress,
-			Decimals: t.Decimals, IsEnabled: t.IsEnabled,
-		}
-	}
-	metas := make([]chain.ChainMeta, 0, len(chains))
-	for _, c := range chains {
-		tmap := tokByChain[c.ChainID]
-		if tmap == nil {
-			tmap = make(map[string]chain.TokenMeta)
-		}
-		metas = append(metas, chain.ChainMeta{
-			ID: c.ChainID, Name: c.Name, Family: chain.Family(c.Family), TokenStandard: c.TokenStandard,
-			EVMChainID: c.EVMChainID, ExplorerTxBaseURL: c.ExplorerTxBaseURL, ExplorerTokenBaseURL: c.ExplorerTokenBaseURL,
-			RequiredConfirmations: c.RequiredConfirmations, ReorgLookbackBlocks: c.ReorgLookbackBlocks,
-			MaxScanBlockRange: c.MaxScanBlockRange, IsEnabled: c.IsEnabled, Tokens: tmap,
-		})
-	}
-	chain.ReplaceRegistry(metas)
-	return nil
-}
-
 func (h *Handler) syncAndReloadChain(w http.ResponseWriter, ctx context.Context, chainID string) bool {
-	if err := SyncChainRegistry(ctx, h.store); err != nil {
+	if err := chain.SyncChainRegistry(ctx, h.store); err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to sync chain registry")
 		return false
 	}
@@ -608,18 +571,11 @@ func (h *Handler) testChainRPC(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	start := time.Now()
 
-	var sc domain.ChainScanner
-	var rpcErr error
-	switch cfg.Family {
-	case string(chain.FamilyTron):
-		sc, rpcErr = tron.NewScanner(urls, apiKey)
-	case string(chain.FamilySolana):
-		sc, rpcErr = solana.NewScanner(urls)
-	default:
-		sc, rpcErr = evm.NewScanner(cfg.ChainID, urls)
-	}
+	probeCfg := *cfg
+	probeCfg.RPCURLs = urls
+	sc, rpcErr := scanner.BuildChainScannerWithAPIKey(&probeCfg, apiKey)
 	var latest uint64
-	if rpcErr == nil {
+	if rpcErr == nil && sc != nil {
 		latest, rpcErr = sc.GetLatestBlock(ctx)
 	}
 	latencyMs := time.Since(start).Milliseconds()

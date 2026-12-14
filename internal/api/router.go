@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/netip"
 	"path"
 	"strings"
 	"time"
@@ -15,12 +14,16 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/openpaygate/openpaygate/internal/api/admin"
-	"github.com/openpaygate/openpaygate/internal/api/easypay"
-	"github.com/openpaygate/openpaygate/internal/api/httputil"
-	v1 "github.com/openpaygate/openpaygate/internal/api/v1"
-	"github.com/openpaygate/openpaygate/internal/domain"
-	"github.com/openpaygate/openpaygate/internal/metrics"
+	"github.com/openpaygate/openpaygate/pkg/api/easypay"
+	"github.com/openpaygate/openpaygate/pkg/api/httputil"
+	apimw "github.com/openpaygate/openpaygate/pkg/api/middleware"
+	v1 "github.com/openpaygate/openpaygate/pkg/api/v1"
+	"github.com/openpaygate/openpaygate/pkg/domain"
+	"github.com/openpaygate/openpaygate/pkg/metrics"
 )
+
+// RateLimitByIP re-exports pkg/api/middleware.RateLimitByIP for internal CE callers.
+var RateLimitByIP = apimw.RateLimitByIP
 
 type ctxKey string
 
@@ -54,7 +57,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 		})
 	})
 	if deps.TrustedProxy {
-		r.Use(safeTrustedProxyRealIP)
+		r.Use(apimw.SafeTrustedProxyRealIP)
 	}
 	r.Use(middleware.Recoverer)
 	r.Use(httputil.SecurityHeadersMiddleware)
@@ -81,23 +84,23 @@ func NewRouter(deps RouterDeps) http.Handler {
 
 	if deps.V1Handler != nil {
 		r.Group(func(r chi.Router) {
-			r.Use(RateLimitByIP(120))
+			r.Use(apimw.RateLimitByIP(120))
 			r.Mount("/v1", deps.V1Handler.Routes())
 		})
 	}
 	if deps.EasyPay != nil {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(60 * time.Second))
-			r.Use(RateLimitByIP(120))
+			r.Use(apimw.RateLimitByIP(120))
 			r.Mount("/easypay", deps.EasyPay.Routes())
 		})
 	}
 	if deps.Admin != nil {
-		loginLimiter := RateLimitByIP(15)
-		demoBindLimiter := RateLimitByIP(deps.DemoRateLimitRPM)
+		loginLimiter := apimw.RateLimitByIP(15)
+		demoBindLimiter := apimw.RateLimitByIP(deps.DemoRateLimitRPM)
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(60 * time.Second))
-			r.Use(RateLimitByIP(120))
+			r.Use(apimw.RateLimitByIP(120))
 			if deps.DemoMode {
 				r.Use(DemoReadOnlyMiddleware(demoBindLimiter))
 			}
@@ -118,7 +121,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	if deps.DemoMode && deps.Demo != nil {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(60 * time.Second))
-			r.Use(RateLimitByIP(120))
+			r.Use(apimw.RateLimitByIP(120))
 			r.Mount("/api/demo", deps.Demo.Routes())
 		})
 	} else {
@@ -132,45 +135,6 @@ func NewRouter(deps RouterDeps) http.Handler {
 	}
 
 	return r
-}
-
-// safeTrustedProxyRealIP only trusts forwarded headers when the direct peer is a private/loopback reverse proxy
-// (e.g. Caddy, Nginx, Cloudflare Tunnel), and strips trusted hops from the right of X-Forwarded-For.
-func safeTrustedProxyRealIP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		peerIP, err := netip.ParseAddr(extractHostIP(r.RemoteAddr))
-		if err == nil && isTrustedProxyIP(peerIP) {
-			if clientIP := extractRightmostClientIP(r); clientIP != "" {
-				r.RemoteAddr = clientIP
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func isTrustedProxyIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
-}
-
-func extractRightmostClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		for i := len(parts) - 1; i >= 0; i-- {
-			cand := strings.TrimSpace(parts[i])
-			if addr, err := netip.ParseAddr(cand); err == nil {
-				if !isTrustedProxyIP(addr) || i == 0 {
-					return addr.Unmap().String()
-				}
-			}
-		}
-	}
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		if addr, err := netip.ParseAddr(xri); err == nil {
-			return addr.Unmap().String()
-		}
-	}
-	return ""
 }
 
 func spaHandler(staticFS fs.FS) http.HandlerFunc {
@@ -242,7 +206,7 @@ func metricsAuthMiddleware(store domain.Store, token string) func(http.Handler) 
 			if rawPeer == "" {
 				rawPeer = r.RemoteAddr
 			}
-			if ip := net.ParseIP(extractHostIP(rawPeer)); ip != nil && ip.IsLoopback() {
+			if ip := net.ParseIP(apimw.ExtractHostIP(rawPeer)); ip != nil && ip.IsLoopback() {
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -11,10 +11,10 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/openpaygate/openpaygate/internal/api/httputil"
-	"github.com/openpaygate/openpaygate/internal/domain"
-	"github.com/openpaygate/openpaygate/internal/notify"
-	"github.com/openpaygate/openpaygate/internal/security"
+	"github.com/openpaygate/openpaygate/pkg/api/httputil"
+	"github.com/openpaygate/openpaygate/pkg/domain"
+	"github.com/openpaygate/openpaygate/pkg/notify"
+	"github.com/openpaygate/openpaygate/pkg/security"
 )
 
 const (

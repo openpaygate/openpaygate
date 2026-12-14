@@ -22,26 +22,29 @@ import (
 	"github.com/openpaygate/openpaygate/internal/api"
 	"github.com/openpaygate/openpaygate/internal/api/admin"
 	"github.com/openpaygate/openpaygate/internal/api/demo"
-	"github.com/openpaygate/openpaygate/internal/api/easypay"
-	v1 "github.com/openpaygate/openpaygate/internal/api/v1"
-	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/openpaygate/openpaygate/internal/config"
-	"github.com/openpaygate/openpaygate/internal/domain"
-	"github.com/openpaygate/openpaygate/internal/events"
-	"github.com/openpaygate/openpaygate/internal/notify"
-	"github.com/openpaygate/openpaygate/internal/order"
-	"github.com/openpaygate/openpaygate/internal/rate"
-	"github.com/openpaygate/openpaygate/internal/saas"
-	"github.com/openpaygate/openpaygate/internal/scanner"
-	"github.com/openpaygate/openpaygate/internal/scanner/evm"
-	"github.com/openpaygate/openpaygate/internal/scanner/solana"
-	"github.com/openpaygate/openpaygate/internal/scanner/tron"
-	"github.com/openpaygate/openpaygate/internal/security"
-	"github.com/openpaygate/openpaygate/internal/settlement"
-	"github.com/openpaygate/openpaygate/internal/store/sqlite"
-	"github.com/openpaygate/openpaygate/internal/webhook"
+	"github.com/openpaygate/openpaygate/pkg/api/easypay"
+	v1 "github.com/openpaygate/openpaygate/pkg/api/v1"
+	"github.com/openpaygate/openpaygate/pkg/chain"
+	"github.com/openpaygate/openpaygate/pkg/domain"
+	"github.com/openpaygate/openpaygate/pkg/events"
+	"github.com/openpaygate/openpaygate/pkg/notify"
+	"github.com/openpaygate/openpaygate/pkg/order"
+	"github.com/openpaygate/openpaygate/pkg/rate"
+	"github.com/openpaygate/openpaygate/pkg/scanner"
+	_ "github.com/openpaygate/openpaygate/pkg/scanner/evm"
+	_ "github.com/openpaygate/openpaygate/pkg/scanner/solana"
+	_ "github.com/openpaygate/openpaygate/pkg/scanner/tron"
+	"github.com/openpaygate/openpaygate/pkg/security"
+	"github.com/openpaygate/openpaygate/pkg/settlement"
+	"github.com/openpaygate/openpaygate/pkg/store/sqlite"
+	"github.com/openpaygate/openpaygate/pkg/webhook"
 	"github.com/openpaygate/openpaygate/web"
 )
+
+type noopQuotaGuard struct{}
+
+func (noopQuotaGuard) AllowCreateOrder(_ context.Context, _ string) error { return nil }
 
 func main() {
 	cmd := "serve"
@@ -214,7 +217,7 @@ func runServe() error {
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("auto-migrate: %w", err)
 	}
-	if err := seedChainConfigsIfEmpty(ctx, st, cfg); err != nil {
+	if err := scanner.SeedChainConfigs(ctx, st, seedOptionsFromConfig(cfg)); err != nil {
 		return fmt.Errorf("seed chain configs: %w", err)
 	}
 	if err := seedSystemSettingsIfEmpty(ctx, st, cfg); err != nil {
@@ -226,7 +229,7 @@ func runServe() error {
 		}
 		logger.Info("DEMO_MODE enabled: seeded demo admin, project, and Anvil watch-only wallets", "faucet_url", cfg.DemoFaucetURL, "reset_hours", cfg.DemoResetHours)
 	}
-	if err := admin.SyncChainRegistry(ctx, st); err != nil {
+	if err := chain.SyncChainRegistry(ctx, st); err != nil {
 		return fmt.Errorf("sync chain registry: %w", err)
 	}
 	rtSettings, err := admin.LoadRuntimeSettings(ctx, st, cfg.MasterKey)
@@ -237,7 +240,7 @@ func runServe() error {
 	// Wire core services (Single Codebase, Dual Mode DI)
 	rateProv := rate.NewProviderWithOptions(rtSettings.RateMarkupBps, rtSettings.RateFixedOverrides)
 	locker := order.NewMemoryLocker()
-	quotaGuard := saas.NewNoopQuotaGuard()
+	quotaGuard := noopQuotaGuard{}
 	orderHub := events.NewOrderHub()
 	orderSvc := order.NewService(st, rateProv, locker, quotaGuard, cfg.WebhookAllowHTTP)
 	orderSvc.SetOrderHub(orderHub)
@@ -245,7 +248,9 @@ func runServe() error {
 	settleSvc := settlement.NewService(st, whDispatcher.Nudge)
 	settleSvc.SetOrderHub(orderHub)
 	tgNotifier := notify.NewDynamicTelegramNotifier(rtSettings.TelegramEnabled, rtSettings.TelegramBotToken, rtSettings.TelegramChatID)
-	settleSvc.SetAlertHandler(tgNotifier.SendAsync)
+	settleSvc.SetAlertHandler(func(ev domain.AlertEvent) {
+		tgNotifier.SendAsync(ev.Title, ev.Body)
+	})
 
 	// Build enabled chain scanners from DB-backed chain_configs
 	dbChains, err := st.ListChainConfigs(ctx)
@@ -254,7 +259,7 @@ func runServe() error {
 	}
 	var scanners []domain.ChainScanner
 	for _, cc := range dbChains {
-		sc, err := buildChainScanner(cc, cfg.MasterKey)
+		sc, err := scanner.BuildChainScanner(cc, cfg.MasterKey)
 		if err != nil {
 			logger.Warn("failed to initialize scanner", "chain", cc.ChainID, "err", err)
 			continue
@@ -314,7 +319,7 @@ func runServe() error {
 			scanMgr.ReloadChain(chainID, nil)
 			return
 		}
-		sc, err := buildChainScanner(cc, cfg.MasterKey)
+		sc, err := scanner.BuildChainScanner(cc, cfg.MasterKey)
 		if err != nil {
 			logger.Warn("hot-reload scanner failed", "chain", chainID, "err", err)
 			scanMgr.ReloadChain(chainID, nil)
@@ -427,103 +432,20 @@ func runServe() error {
 	}
 }
 
-func seedChainConfigsIfEmpty(ctx context.Context, st domain.Store, cfg *config.Config) error {
-	existing, err := st.ListChainConfigs(ctx)
-	if err != nil {
-		return err
+func seedOptionsFromConfig(cfg *config.Config) scanner.SeedOptions {
+	return scanner.SeedOptions{
+		MasterKey: cfg.MasterKey,
+		EnvRPCs: map[string][]string{
+			"tron":     cfg.TronRPCURLs,
+			"solana":   cfg.SolanaRPCURLs,
+			"bsc":      cfg.BSCRPCURLs,
+			"base":     cfg.BaseRPCURLs,
+			"ethereum": cfg.ETHRPCURLs,
+			"polygon":  cfg.PolygonRPCURLs,
+			"arbitrum": cfg.ArbitrumRPCURLs,
+		},
+		TronAPIKey: cfg.TronAPIKey,
 	}
-	existingByID := make(map[string]*domain.ChainConfig, len(existing))
-	for _, c := range existing {
-		existingByID[c.ChainID] = c
-	}
-
-	envRPC := map[string][]string{
-		"tron":     cfg.TronRPCURLs,
-		"solana":   cfg.SolanaRPCURLs,
-		"bsc":      cfg.BSCRPCURLs,
-		"base":     cfg.BaseRPCURLs,
-		"ethereum": cfg.ETHRPCURLs,
-		"polygon":  cfg.PolygonRPCURLs,
-		"arbitrum": cfg.ArbitrumRPCURLs,
-	}
-	now := time.Now().UTC()
-	for idx, cm := range chain.DefaultChains() {
-		urls := envRPC[cm.ID]
-		if cur, exists := existingByID[cm.ID]; exists {
-			if !cur.IsEnabled && len(cur.RPCURLs) == 0 && len(urls) > 0 {
-				cur.RPCURLs = urls
-				cur.IsEnabled = true
-				cur.UpdatedAt = now
-				if cm.ID == "tron" && cfg.TronAPIKey != "" && cur.APIKeyEnc == "" {
-					enc, err := security.EncryptAESGCM(cfg.MasterKey, []byte(cfg.TronAPIKey))
-					if err != nil {
-						return err
-					}
-					cur.APIKeyEnc = enc
-				}
-				if err := st.UpsertChainConfig(ctx, cur); err != nil {
-					return err
-				}
-				slog.Info("backfilled empty chain RPC configuration from environment", "chain", cm.ID, "rpc_count", len(urls))
-			} else if len(cur.RPCURLs) > 0 && len(urls) > 0 {
-				slog.Info("chain RPC already configured in database; keeping admin database configuration", "chain", cm.ID)
-			}
-			continue
-		}
-		apiKeyEnc := ""
-		if cm.ID == "tron" && cfg.TronAPIKey != "" {
-			enc, err := security.EncryptAESGCM(cfg.MasterKey, []byte(cfg.TronAPIKey))
-			if err != nil {
-				return err
-			}
-			apiKeyEnc = enc
-		}
-		cc := &domain.ChainConfig{
-			ChainID:               cm.ID,
-			Name:                  cm.Name,
-			Family:                string(cm.Family),
-			TokenStandard:         cm.TokenStandard,
-			EVMChainID:            cm.EVMChainID,
-			ExplorerTxBaseURL:     cm.ExplorerTxBaseURL,
-			ExplorerTokenBaseURL:  cm.ExplorerTokenBaseURL,
-			RPCURLs:               urls,
-			APIKeyEnc:             apiKeyEnc,
-			RequiredConfirmations: cm.RequiredConfirmations,
-			ReorgLookbackBlocks:   cm.ReorgLookbackBlocks,
-			MaxScanBlockRange:     cm.MaxScanBlockRange,
-			IsEnabled:             len(urls) > 0,
-			SortOrder:             idx * 10,
-			UpdatedAt:             now,
-		}
-		if err := st.UpsertChainConfig(ctx, cc); err != nil {
-			return err
-		}
-
-		tIdx := 0
-		for _, tm := range cm.Tokens {
-			tid, err := security.RandomHex(8)
-			if err != nil {
-				return fmt.Errorf("generate token id: %w", err)
-			}
-			tc := &domain.TokenConfig{
-				ID:              "tok_" + tid,
-				ChainID:         cm.ID,
-				Symbol:          tm.Symbol,
-				Aliases:         tm.Aliases,
-				ContractAddress: tm.ContractAddress,
-				Decimals:        tm.Decimals,
-				IsEnabled:       true,
-				SortOrder:       tIdx * 10,
-				CreatedAt:       now,
-				UpdatedAt:       now,
-			}
-			if err := st.CreateTokenConfig(ctx, tc); err != nil {
-				return err
-			}
-			tIdx++
-		}
-	}
-	return nil
 }
 
 func seedSystemSettingsIfEmpty(ctx context.Context, st domain.Store, cfg *config.Config) error {
@@ -595,26 +517,4 @@ func isPublicHTTPSURL(raw string) bool {
 	}
 	host := strings.ToLower(u.Hostname())
 	return host != "" && host != "localhost" && host != "127.0.0.1" && host != "::1"
-}
-
-func buildChainScanner(cc *domain.ChainConfig, masterKey []byte) (domain.ChainScanner, error) {
-	if cc == nil || !cc.IsEnabled || len(cc.RPCURLs) == 0 {
-		return nil, nil
-	}
-	switch cc.Family {
-	case string(chain.FamilyTron):
-		apiKey := ""
-		if cc.APIKeyEnc != "" {
-			plain, err := security.DecryptAESGCM(masterKey, cc.APIKeyEnc)
-			if err != nil {
-				return nil, fmt.Errorf("decrypt tron api key: %w", err)
-			}
-			apiKey = string(plain)
-		}
-		return tron.NewScanner(cc.RPCURLs, apiKey)
-	case string(chain.FamilySolana):
-		return solana.NewScanner(cc.RPCURLs)
-	default:
-		return evm.NewScanner(cc.ChainID, cc.RPCURLs)
-	}
 }

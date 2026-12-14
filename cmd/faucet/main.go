@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/openpaygate/openpaygate/internal/chain"
+	"github.com/openpaygate/openpaygate/pkg/chain"
 	"github.com/shopspring/decimal"
 )
 

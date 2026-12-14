@@ -9,7 +9,8 @@ import (
 
 	"github.com/openpaygate/openpaygate/internal/api/admin"
 	"github.com/openpaygate/openpaygate/internal/config"
-	"github.com/openpaygate/openpaygate/internal/store/sqlite"
+	"github.com/openpaygate/openpaygate/pkg/scanner"
+	"github.com/openpaygate/openpaygate/pkg/store/sqlite"
 )
 
 func TestSeedChainConfigsIfEmpty_FreeRPCDefaults(t *testing.T) {
@@ -28,8 +29,8 @@ func TestSeedChainConfigsIfEmpty_FreeRPCDefaults(t *testing.T) {
 		PolygonRPCURLs: []string{"https://poly.example"},
 		BaseRPCURLs:    []string{"https://base.example"},
 	}
-	if err := seedChainConfigsIfEmpty(ctx, st, cfg); err != nil {
-		t.Fatalf("seedChainConfigsIfEmpty: %v", err)
+	if err := scanner.SeedChainConfigs(ctx, st, seedOptionsFromConfig(cfg)); err != nil {
+		t.Fatalf("SeedChainConfigs: %v", err)
 	}
 
 	poly, err := st.GetChainConfig(ctx, "polygon")
@@ -126,11 +127,11 @@ func TestSeedChainConfigsIfEmpty_BackfillEmptyAndPreserveConfigured(t *testing.T
 
 	masterKey := bytes.Repeat([]byte{0x33}, 32)
 	// First boot: polygon has no RPCs (disabled), base has a DB-configured RPC (enabled).
-	if err := seedChainConfigsIfEmpty(ctx, st, &config.Config{
+	if err := scanner.SeedChainConfigs(ctx, st, seedOptionsFromConfig(&config.Config{
 		MasterKey:   masterKey,
 		BaseRPCURLs: []string{"https://db-base.example"},
-	}); err != nil {
-		t.Fatalf("first seedChainConfigsIfEmpty: %v", err)
+	})); err != nil {
+		t.Fatalf("first SeedChainConfigs: %v", err)
 	}
 
 	polyBefore, err := st.GetChainConfig(ctx, "polygon")
@@ -143,12 +144,12 @@ func TestSeedChainConfigsIfEmpty_BackfillEmptyAndPreserveConfigured(t *testing.T
 	}
 
 	// Second boot: .env now supplies PolygonRPCURLs AND a different BaseRPCURLs.
-	if err := seedChainConfigsIfEmpty(ctx, st, &config.Config{
+	if err := scanner.SeedChainConfigs(ctx, st, seedOptionsFromConfig(&config.Config{
 		MasterKey:      masterKey,
 		PolygonRPCURLs: []string{"https://env-poly-1.example", "https://env-poly-2.example"},
 		BaseRPCURLs:    []string{"https://env-base-override.example"},
-	}); err != nil {
-		t.Fatalf("second seedChainConfigsIfEmpty: %v", err)
+	})); err != nil {
+		t.Fatalf("second SeedChainConfigs: %v", err)
 	}
 
 	polyAfter, err := st.GetChainConfig(ctx, "polygon")

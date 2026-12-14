@@ -11,13 +11,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openpaygate/openpaygate/internal/chain"
-	"github.com/openpaygate/openpaygate/internal/order"
-	"github.com/openpaygate/openpaygate/internal/rate"
-	"github.com/openpaygate/openpaygate/internal/saas"
-	"github.com/openpaygate/openpaygate/internal/settlement"
-	"github.com/openpaygate/openpaygate/internal/store/sqlite"
+	"github.com/openpaygate/openpaygate/pkg/chain"
+	"github.com/openpaygate/openpaygate/pkg/order"
+	"github.com/openpaygate/openpaygate/pkg/rate"
+	"github.com/openpaygate/openpaygate/pkg/settlement"
+	"github.com/openpaygate/openpaygate/pkg/store/sqlite"
 )
+
+type noopQuotaGuard struct{}
+
+func (noopQuotaGuard) AllowCreateOrder(_ context.Context, _ string) error { return nil }
 
 func TestDecodeABIString(t *testing.T) {
 	// Standard ABI dynamic string for "USDC"
@@ -95,7 +98,7 @@ func TestAdminChainsTokensAndSettingsFlow(t *testing.T) {
 
 	masterKey := make([]byte, 32)
 	rp := rate.NewProvider()
-	ordSvc := order.NewService(st, rp, order.NewMemoryLocker(), saas.NewNoopQuotaGuard(), true)
+	ordSvc := order.NewService(st, rp, order.NewMemoryLocker(), noopQuotaGuard{}, true)
 	settleSvc := settlement.NewService(st, nil)
 
 	h := NewHandler(st, ordSvc, settleSvc, masterKey, "http://localhost:8080", false, true)

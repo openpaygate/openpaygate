@@ -14,13 +14,16 @@ import (
 	"github.com/openpaygate/openpaygate/internal/api"
 	"github.com/openpaygate/openpaygate/internal/api/admin"
 	"github.com/openpaygate/openpaygate/internal/api/demo"
-	"github.com/openpaygate/openpaygate/internal/order"
-	"github.com/openpaygate/openpaygate/internal/rate"
-	"github.com/openpaygate/openpaygate/internal/saas"
-	"github.com/openpaygate/openpaygate/internal/security"
-	"github.com/openpaygate/openpaygate/internal/settlement"
-	"github.com/openpaygate/openpaygate/internal/store/sqlite"
+	"github.com/openpaygate/openpaygate/pkg/order"
+	"github.com/openpaygate/openpaygate/pkg/rate"
+	"github.com/openpaygate/openpaygate/pkg/security"
+	"github.com/openpaygate/openpaygate/pkg/settlement"
+	"github.com/openpaygate/openpaygate/pkg/store/sqlite"
 )
+
+type noopQuotaGuard struct{}
+
+func (noopQuotaGuard) AllowCreateOrder(_ context.Context, _ string) error { return nil }
 
 func setupDemoTest(t *testing.T) (http.Handler, *demo.Handler, *sqlite.Store, []byte) {
 	t.Helper()
@@ -45,7 +48,7 @@ func setupDemoTest(t *testing.T) (http.Handler, *demo.Handler, *sqlite.Store, []
 	}
 
 	rateProv := rate.NewProvider()
-	orderSvc := order.NewService(st, rateProv, order.NewMemoryLocker(), saas.NewNoopQuotaGuard(), true)
+	orderSvc := order.NewService(st, rateProv, order.NewMemoryLocker(), noopQuotaGuard{}, true)
 	settleSvc := settlement.NewService(st, nil)
 	adminHandler := admin.NewHandler(st, orderSvc, settleSvc, masterKey, "https://demo.example.com", false, true)
 	demoHandler := demo.NewHandler(demo.Options{

@@ -20,9 +20,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/openpaygate/openpaygate/internal/api/admin"
-	"github.com/openpaygate/openpaygate/internal/domain"
-	"github.com/openpaygate/openpaygate/internal/order"
-	"github.com/openpaygate/openpaygate/internal/security"
+	"github.com/openpaygate/openpaygate/pkg/domain"
+	"github.com/openpaygate/openpaygate/pkg/order"
+	"github.com/openpaygate/openpaygate/pkg/security"
 )
 
 const (
