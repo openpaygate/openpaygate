@@ -125,8 +125,11 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	for {
-		// Drain until empty so bursts > batchSize don't stall for pollInterval.
-		for d.processBatch(ctx) >= webhookBatchSize && ctx.Err() == nil {
+		// Drain due batches immediately (bounded per tick) so per-tenant fair caps don't stall bursts.
+		for i := 0; i < 16 && ctx.Err() == nil; i++ {
+			if d.processBatch(ctx) == 0 {
+				break
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -379,6 +382,9 @@ func (d *Dispatcher) markFailure(ctx context.Context, item *domain.WebhookDelive
 	if permanent || item.AttemptCount > len(retrySchedule) {
 		item.Status = domain.WebhookStatusFailed
 		metrics.Default.IncCounter("openpaygate_webhook_deliveries_total", map[string]string{"status": "failed"})
+		slog.Warn("webhook delivery permanently failed",
+			"tenant_id", item.TenantID, "webhook_id", item.ID, "order_id", item.OrderID,
+			"http_status", httpStatus, "attempts", item.AttemptCount, "err", errMsg)
 	} else {
 		item.Status = domain.WebhookStatusPending
 		item.NextRetryAt = now.Add(retrySchedule[item.AttemptCount-1])

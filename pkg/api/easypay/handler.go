@@ -53,8 +53,10 @@ func (h *Handler) resolveCheckoutBaseURL(ctx context.Context, proj *domain.Proje
 
 func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
-	r.HandleFunc("/submit.php", h.handleSubmit)
-	r.HandleFunc("/mapi.php", h.handleMAPI)
+	r.Get("/submit.php", h.handleSubmit)
+	r.Post("/submit.php", h.handleSubmit)
+	r.Get("/mapi.php", h.handleMAPI)
+	r.Post("/mapi.php", h.handleMAPI)
 	return r
 }
 

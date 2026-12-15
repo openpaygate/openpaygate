@@ -191,11 +191,14 @@ func (c *RPCClient) CallJSONRPC(ctx context.Context, method string, params any, 
 			continue
 		}
 		if env.Error != nil {
-			// Do not trip circuit breaker on client/range errors (-32005 / -32602 / dRPC 35).
-			if env.Error.Code != -32005 && env.Error.Code != -32602 && env.Error.Code != 35 {
-				c.Pool.ReportFailure(endpoint)
+			rpcErr := fmt.Errorf("rpc %s error %d: %s", method, env.Error.Code, env.Error.Message)
+			// Do not trip circuit breaker or fail over on client/range errors (-32005 / -32602 / dRPC 35).
+			if env.Error.Code == -32005 || env.Error.Code == -32602 || env.Error.Code == 35 {
+				return rpcErr
 			}
-			return fmt.Errorf("rpc %s error %d: %s", method, env.Error.Code, env.Error.Message)
+			c.Pool.ReportFailure(endpoint)
+			lastErr = rpcErr
+			continue
 		}
 		c.Pool.ReportSuccess(endpoint)
 		if result == nil || len(env.Result) == 0 || string(env.Result) == "null" {

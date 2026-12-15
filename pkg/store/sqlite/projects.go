@@ -158,32 +158,46 @@ func (q *repo) SetWalletEnabled(ctx context.Context, tenantID, walletID string, 
 }
 
 func (q *repo) DeleteWalletAddress(ctx context.Context, tenantID, walletID string) error {
-	w, err := scanWallet(q.w.QueryRowContext(ctx, selectWalletSQL+` WHERE tenant_id = ? AND id = ?`, tenantID, walletID))
-	if err != nil {
-		return err
-	}
-	var activeCount int
-	if err := q.w.QueryRowContext(ctx, `
+	run := func(exec dbtx) error {
+		w, err := scanWallet(exec.QueryRowContext(ctx, selectWalletSQL+` WHERE tenant_id = ? AND id = ?`, tenantID, walletID))
+		if err != nil {
+			return err
+		}
+		var activeCount int
+		if err := exec.QueryRowContext(ctx, `
 		SELECT COUNT(1)
 		FROM orders
 		WHERE chain = ? AND asset = ? AND receive_address = ?
 		  AND (status IN ('pending', 'detected', 'confirming', 'underpaid')
 		       OR (status = 'expired' AND grace_until >= ?))`,
-		w.Chain, w.Asset, canonicalAddr(w.Address), time.Now().UTC(),
-	).Scan(&activeCount); err != nil {
-		return err
+			w.Chain, w.Asset, canonicalAddr(w.Address), time.Now().UTC(),
+		).Scan(&activeCount); err != nil {
+			return err
+		}
+		if activeCount > 0 {
+			return fmt.Errorf("%w: wallet has %d active or grace-period orders", domain.ErrConflict, activeCount)
+		}
+		res, err := exec.ExecContext(ctx, `DELETE FROM wallet_addresses WHERE tenant_id = ? AND id = ?`, tenantID, walletID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return domain.ErrNotFound
+		}
+		return nil
 	}
-	if activeCount > 0 {
-		return fmt.Errorf("%w: wallet has %d active or grace-period orders", domain.ErrConflict, activeCount)
+	if db, ok := q.w.(*sql.DB); ok {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := run(tx); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
-	res, err := q.w.ExecContext(ctx, `DELETE FROM wallet_addresses WHERE tenant_id = ? AND id = ?`, tenantID, walletID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+	return run(q.w)
 }
 
 func (q *repo) ListWallets(ctx context.Context, tenantID string) ([]*domain.WalletAddress, error) {

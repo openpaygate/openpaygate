@@ -145,11 +145,11 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 						s.txCache.Put(item.TransactionID, info)
 					}
 
-					if item.BlockTimestamp > maxTS {
-						maxTS = item.BlockTimestamp
-					}
 					if info.blockNumber < fromBlock || info.blockNumber > toBlock {
 						continue
+					}
+					if item.BlockTimestamp > maxTS {
+						maxTS = item.BlockTimestamp
 					}
 
 					logIdx := txLogSeq[item.TransactionID]
@@ -212,7 +212,7 @@ func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, strin
 		return 0, "", false, err
 	}
 	if resp.ID == "" || resp.BlockNumber == 0 {
-		return 0, "", true, nil
+		return 0, "", false, domain.ErrNotFound
 	}
 	reverted := resp.Receipt.Result != "" && strings.ToUpper(resp.Receipt.Result) != "SUCCESS"
 	var blockHash string

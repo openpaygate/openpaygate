@@ -264,17 +264,29 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 	}
 	_ = eg.Wait()
 
+	const missingReceiptReorgGraceBlocks uint64 = 3
 	now := time.Now().UTC()
 	for _, ct := range unconfirmed {
 		if ct.OrderID == nil {
 			continue
 		}
 		res, ok := results[ct.TxHash]
-		if !ok || res.err != nil {
-			if ok && res.err != nil {
-				slog.Warn("check tx status failed", "chain", chainID, "tx_hash", ct.TxHash, "err", res.err)
-			}
+		if !ok {
 			continue
+		}
+		missingAfterGrace := false
+		if res.err != nil {
+			if errors.Is(res.err, domain.ErrNotFound) {
+				if latestBlock <= ct.BlockNumber+missingReceiptReorgGraceBlocks {
+					slog.Warn("tx receipt temporarily not found; retrying next tick",
+						"chain", chainID, "tx_hash", ct.TxHash, "tx_block", ct.BlockNumber, "latest_block", latestBlock)
+					continue
+				}
+				missingAfterGrace = true
+			} else {
+				slog.Warn("check tx status failed", "chain", chainID, "tx_hash", ct.TxHash, "err", res.err)
+				continue
+			}
 		}
 
 		err := s.runTxWithEffects(ctx, func(ctx context.Context, tx domain.TxStore, fx *txEffects) error {
@@ -283,8 +295,11 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 			oldConfs := ct.Confirmations
 			oldReorged := ct.IsReorged
 
-			isReorged := res.reverted || res.blkNum == 0 || (res.blkHash != "" && ct.BlockHash != "" && res.blkHash != ct.BlockHash)
+			isReorged := missingAfterGrace || res.reverted || res.blkNum == 0 || (res.blkHash != "" && ct.BlockHash != "" && res.blkHash != ct.BlockHash)
 			if isReorged {
+				slog.Warn("chain reorg or revert detected; rolling back tx",
+					"chain", chainID, "tenant_id", ct.TenantID, "order_id", *ct.OrderID,
+					"tx_hash", ct.TxHash, "reverted", res.reverted, "missing_after_grace", missingAfterGrace)
 				ct.IsReorged = true
 				ct.Confirmations = 0
 				fx.alerts = append(fx.alerts, domain.AlertEvent{

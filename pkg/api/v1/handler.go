@@ -339,9 +339,16 @@ func (h *Handler) streamCheckoutEvents(w http.ResponseWriter, r *http.Request) {
 		fallback = ft.C
 	}
 
+	var hubDone <-chan struct{}
+	if h.hub != nil {
+		hubDone = h.hub.Done()
+	}
+
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-hubDone:
 			return
 		case <-heartbeat.C:
 			_, _ = fmt.Fprint(w, ": ping\n\n")

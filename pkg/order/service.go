@@ -90,6 +90,21 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 	}
 
 	if s.quota != nil {
+		// Serialize quota check + order persistence per tenant to prevent concurrent bursts
+		// from bypassing ConcurrentUnpaidLimit / MonthlyPaidOrdersLimit via TOCTOU.
+		if s.locker != nil {
+			unlock, lErr := s.locker.Acquire(ctx, "tenant_create:"+in.Project.TenantID, 10*time.Second)
+			if lErr != nil {
+				return nil, lErr
+			}
+			defer unlock()
+			// Re-check idempotency inside lock in case a concurrent duplicate just committed.
+			if idempKey != "" {
+				if existing, err := s.store.GetOrderByIdempotencyKey(ctx, in.Project.ID, idempKey); err == nil {
+					return existing, nil
+				}
+			}
+		}
 		if err := s.quota.AllowCreateOrder(ctx, in.Project.TenantID); err != nil {
 			return nil, err
 		}

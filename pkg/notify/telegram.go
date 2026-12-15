@@ -30,6 +30,8 @@ type TelegramNotifier struct {
 	client   *http.Client
 	queue    chan tgMessage
 	once     sync.Once
+	closeCh  chan struct{}
+	closed   bool
 }
 
 func NewTelegramNotifier(botToken, chatID string) *TelegramNotifier {
@@ -48,6 +50,7 @@ func NewDynamicTelegramNotifier(enabled bool, botToken, chatID string) *Telegram
 		chatID:   strings.TrimSpace(chatID),
 		client:   &http.Client{Timeout: 5 * time.Second},
 		queue:    make(chan tgMessage, 64),
+		closeCh:  make(chan struct{}),
 	}
 	t.startWorker()
 	return t
@@ -56,15 +59,33 @@ func NewDynamicTelegramNotifier(enabled bool, botToken, chatID string) *Telegram
 func (t *TelegramNotifier) startWorker() {
 	t.once.Do(func() {
 		go func() {
-			for msg := range t.queue {
-				ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-				if err := t.Send(ctx, msg.title, msg.body); err != nil {
-					slog.Warn("telegram alert failed", "title", msg.title, "err", err)
+			for {
+				select {
+				case <-t.closeCh:
+					return
+				case msg := <-t.queue:
+					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+					if err := t.Send(ctx, msg.title, msg.body); err != nil {
+						slog.Warn("telegram alert failed", "title", msg.title, "err", err)
+					}
+					cancel()
 				}
-				cancel()
 			}
 		}()
 	})
+}
+
+// Close stops the background worker goroutine cleanly. Safe to call multiple times or on nil.
+func (t *TelegramNotifier) Close() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if !t.closed {
+		t.closed = true
+		close(t.closeCh)
+	}
+	t.mu.Unlock()
 }
 
 func (t *TelegramNotifier) Update(enabled bool, botToken, chatID string) {

@@ -185,7 +185,7 @@ func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, strin
 		return 0, "", false, err
 	}
 	if receipt == nil {
-		return 0, "", true, nil
+		return 0, "", false, domain.ErrNotFound
 	}
 	blkNum, err := chain.DecodeHexUint64(receipt.BlockNumber)
 	if err != nil {

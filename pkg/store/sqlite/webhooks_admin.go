@@ -67,24 +67,38 @@ func scanAdminUser(rs rowScanner) (*domain.AdminUser, error) {
 	return &u, nil
 }
 
-// ClaimDueWebhooks atomically claims up to limit due webhooks in a single UPDATE ... RETURNING statement.
+// ClaimDueWebhooks atomically claims up to limit due webhooks in a single UPDATE ... RETURNING statement,
+// capping claims per tenant so a single slow tenant cannot monopolize a batch (anti-HoL).
 func (q *repo) ClaimDueWebhooks(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]*domain.WebhookDelivery, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
+	perTenantCap := limit
+	if limit >= 8 {
+		perTenantCap = limit / 4
+		if perTenantCap < 4 {
+			perTenantCap = 4
+		}
+	}
 	ts := now.UTC()
 	lockUntil := ts.Add(lease)
 	rows, err := q.w.QueryContext(ctx, `
+		WITH due AS (
+			SELECT id, next_retry_at,
+			       ROW_NUMBER() OVER (PARTITION BY tenant_id ORDER BY next_retry_at ASC) AS rn
+			FROM webhook_deliveries
+			WHERE (status = 'pending' AND next_retry_at <= ?)
+			   OR (status = 'delivering' AND locked_until IS NOT NULL AND locked_until <= ?)
+		)
 		UPDATE webhook_deliveries
 		SET status = 'delivering', locked_until = ?
 		WHERE id IN (
-			SELECT id FROM webhook_deliveries
-			WHERE (status = 'pending' AND next_retry_at <= ?)
-			   OR (status = 'delivering' AND locked_until IS NOT NULL AND locked_until <= ?)
+			SELECT id FROM due
+			WHERE rn <= ?
 			ORDER BY next_retry_at ASC LIMIT ?
 		)
 		RETURNING `+webhookCols,
-		lockUntil, ts, ts, limit,
+		ts, ts, lockUntil, perTenantCap, limit,
 	)
 	if err != nil {
 		return nil, err

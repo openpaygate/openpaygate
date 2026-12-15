@@ -189,7 +189,7 @@ func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, strin
 		return 0, "", false, err
 	}
 	if len(resp.Value) == 0 || resp.Value[0] == nil {
-		return 0, "", true, nil
+		return 0, "", false, domain.ErrNotFound
 	}
 	st := resp.Value[0]
 	return st.Slot, "", st.Err != nil, nil

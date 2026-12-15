@@ -63,8 +63,11 @@ func TestRPCClient_CallJSONRPC_TripsCircuitBreakerOnOtherErrors(t *testing.T) {
 
 	client := NewRPCClient([]string{primary.URL, backup.URL}, 2*time.Second, nil)
 	var out string
-	if err := client.CallJSONRPC(context.Background(), "eth_blockNumber", []any{}, &out); err == nil {
-		t.Fatal("expected error for JSON-RPC code -32000")
+	if err := client.CallJSONRPC(context.Background(), "eth_blockNumber", []any{}, &out); err != nil {
+		t.Fatalf("expected seamless failover to backup on JSON-RPC code -32000, got err: %v", err)
+	}
+	if out != "0x1" {
+		t.Fatalf("expected backup result 0x1, got %q", out)
 	}
 
 	picked, err := client.Pool.Pick()
@@ -72,6 +75,6 @@ func TestRPCClient_CallJSONRPC_TripsCircuitBreakerOnOtherErrors(t *testing.T) {
 		t.Fatalf("Pick() unexpected error: %v", err)
 	}
 	if picked != backup.URL {
-		t.Fatalf("expected failover to backup %s after non-exempt error, got %s", backup.URL, picked)
+		t.Fatalf("expected circuit breaker to favor backup %s after non-exempt error, got %s", backup.URL, picked)
 	}
 }

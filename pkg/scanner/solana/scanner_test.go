@@ -3,10 +3,13 @@ package solana
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"github.com/openpaygate/openpaygate/pkg/domain"
 )
 
 func TestSolanaScanner_ScanBlockRangeAndCaches(t *testing.T) {
@@ -302,7 +305,7 @@ func TestSolanaScanner_GetTxStatus(t *testing.T) {
 	}
 
 	slot, _, reverted, err = sc.GetTxStatus(context.Background(), "sig_missing")
-	if err != nil || !reverted || slot != 0 {
-		t.Fatalf("expected missing tx to be treated as reverted/reorged, got slot=%d reverted=%v err=%v", slot, reverted, err)
+	if !errors.Is(err, domain.ErrNotFound) || reverted || slot != 0 {
+		t.Fatalf("expected missing tx to return domain.ErrNotFound, got slot=%d reverted=%v err=%v", slot, reverted, err)
 	}
 }

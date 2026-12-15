@@ -376,3 +376,116 @@ func TestSettlement_RescanDoesNotDoubleSpend(t *testing.T) {
 		t.Fatalf("DOUBLE-SPEND BUG: re-scanned tx settled ord_B (status=%s)", gotB.Status)
 	}
 }
+
+type flakyReceiptScanner struct {
+	chainID string
+	err     error
+	blkNum  uint64
+	blkHash string
+}
+
+func (f *flakyReceiptScanner) ChainID() string { return f.chainID }
+func (f *flakyReceiptScanner) GetLatestBlock(context.Context) (uint64, error) {
+	return f.blkNum, nil
+}
+func (f *flakyReceiptScanner) ScanBlockRange(context.Context, uint64, uint64, []string) ([]domain.TransferEvent, error) {
+	return nil, nil
+}
+func (f *flakyReceiptScanner) GetTxStatus(context.Context, string) (uint64, string, bool, error) {
+	if f.err != nil {
+		return 0, "", false, f.err
+	}
+	return f.blkNum, f.blkHash, false, nil
+}
+
+func TestSettlement_TransientMissingReceipt_GraceWindow(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "grace.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	now := time.Now().UTC()
+	proj := &domain.Project{
+		ID: "proj_grace", TenantID: "default", Name: "Grace", APIKey: "pk_grace", APISecretEnc: "enc",
+		OrderTTLSeconds: 1800, GracePeriodSeconds: 1800, CreatedAt: now,
+	}
+	if err := st.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	walletAddr := "0x3333333333333333333333333333333333333333"
+	ord := &domain.Order{
+		ID: "ord_grace", TenantID: "default", ProjectID: proj.ID, MerchantOrderID: "G-1", CheckoutToken: "chk_grace",
+		FiatCurrency: "USD", FiatAmount: decimal.RequireFromString("10.00"), LockedRate: decimal.NewFromInt(1),
+		Chain: "base", Asset: "USDC", ReceiveAddress: walletAddr, ExpectedAmount: decimal.RequireFromString("10.0001"),
+		PaidAmount: decimal.Zero, RequiredConfirmations: 2, Status: domain.OrderStatusPending, Version: 1,
+		ExpiresAt: now.Add(30 * time.Minute), GraceUntil: now.Add(60 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateOrder(ctx, ord); err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+
+	svc := settlement.NewService(st, nil)
+	ev := domain.TransferEvent{
+		Chain: "base", Asset: "USDC", TxHash: "0xgrace_tx", LogIndex: 0,
+		BlockNumber: 2000, BlockHash: "0xblk2000", FromAddress: "0x4444444444444444444444444444444444444444",
+		ToAddress: walletAddr, AmountRaw: "10000100", Decimals: 6,
+	}
+	if err := svc.HandleTransferEvents(ctx, "base", 2000, []domain.TransferEvent{ev}); err != nil {
+		t.Fatalf("handle transfer: %v", err)
+	}
+
+	// 1. Transient domain.ErrNotFound at latestBlock = 2001 (within 3-block grace) MUST NOT mark is_reorged=1.
+	flaky := &flakyReceiptScanner{chainID: "base", err: domain.ErrNotFound}
+	if err := svc.AdvanceConfirmations(ctx, "base", 2001, flaky); err != nil {
+		t.Fatalf("advance during transient null receipt: %v", err)
+	}
+	got, _ := st.GetOrderByID(ctx, "default", ord.ID)
+	if got.Status == domain.OrderStatusPending {
+		t.Fatalf("transient null receipt within grace window erroneously rolled back order to pending")
+	}
+
+	// 2. When RPC catches up on next tick, tx confirms and settles order to paid!
+	flaky.err = nil
+	flaky.blkNum = 2000
+	flaky.blkHash = "0xblk2000"
+	if err := svc.AdvanceConfirmations(ctx, "base", 2002, flaky); err != nil {
+		t.Fatalf("advance after rpc catchup: %v", err)
+	}
+	got, _ = st.GetOrderByID(ctx, "default", ord.ID)
+	if got.Status != domain.OrderStatusPaid {
+		t.Fatalf("expected order to settle as paid after transient null receipt healed, got %s", got.Status)
+	}
+
+	// 3. Separate order where receipt remains missing PAST 3-block grace window MUST roll back as reorged.
+	ordReorg := &domain.Order{
+		ID: "ord_reorg_grace", TenantID: "default", ProjectID: proj.ID, MerchantOrderID: "G-2", CheckoutToken: "chk_grace2",
+		FiatCurrency: "USD", FiatAmount: decimal.RequireFromString("20.00"), LockedRate: decimal.NewFromInt(1),
+		Chain: "base", Asset: "USDC", ReceiveAddress: walletAddr, ExpectedAmount: decimal.RequireFromString("20.0002"),
+		PaidAmount: decimal.Zero, RequiredConfirmations: 5, Status: domain.OrderStatusPending, Version: 1,
+		ExpiresAt: now.Add(30 * time.Minute), GraceUntil: now.Add(60 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateOrder(ctx, ordReorg); err != nil {
+		t.Fatalf("create ordReorg: %v", err)
+	}
+	ev2 := domain.TransferEvent{
+		Chain: "base", Asset: "USDC", TxHash: "0xreorged_tx", LogIndex: 0,
+		BlockNumber: 3000, BlockHash: "0xblk3000", FromAddress: "0x4444444444444444444444444444444444444444",
+		ToAddress: walletAddr, AmountRaw: "20000200", Decimals: 6,
+	}
+	if err := svc.HandleTransferEvents(ctx, "base", 3000, []domain.TransferEvent{ev2}); err != nil {
+		t.Fatalf("handle ev2: %v", err)
+	}
+	flaky.err = domain.ErrNotFound
+	if err := svc.AdvanceConfirmations(ctx, "base", 3004, flaky); err != nil {
+		t.Fatalf("advance past grace window: %v", err)
+	}
+	gotReorg, _ := st.GetOrderByID(ctx, "default", ordReorg.ID)
+	if gotReorg.Status != domain.OrderStatusPending {
+		t.Fatalf("expected missing receipt past grace window to roll back order to pending, got %s", gotReorg.Status)
+	}
+}
