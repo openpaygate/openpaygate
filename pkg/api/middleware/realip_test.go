@@ -58,4 +58,20 @@ func TestNewSafeTrustedProxyRealIP(t *testing.T) {
 	}); got != "203.0.113.88" {
 		t.Fatalf("expected matching CIDR peer to honor X-Real-IP, got %q", got)
 	}
+
+	// 5. With TrustCFConnectingIP=false (non-Cloudflare proxy), spoofed CF-Connecting-IP MUST be ignored in favor of XFF.
+	var gotNoCF string
+	hNoCF := NewSafeTrustedProxyRealIPWithOptions(RealIPOptions{
+		TrustCFConnectingIP: false,
+	})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		gotNoCF = r.RemoteAddr
+	}))
+	reqNoCF := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+	reqNoCF.RemoteAddr = "172.18.0.3:54321"
+	reqNoCF.Header.Set("CF-Connecting-IP", "203.0.113.99")
+	reqNoCF.Header.Set("X-Forwarded-For", "198.51.100.55")
+	hNoCF.ServeHTTP(httptest.NewRecorder(), reqNoCF)
+	if gotNoCF != "198.51.100.55" {
+		t.Fatalf("expected XFF 198.51.100.55 when TrustCFConnectingIP=false, got %q", gotNoCF)
+	}
 }

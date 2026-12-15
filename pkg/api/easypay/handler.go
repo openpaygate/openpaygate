@@ -135,7 +135,14 @@ func (h *Handler) createFromEasyPay(r *http.Request) (*domain.Project, *domain.O
 
 	// Optional chain/asset mapping from easypay `type` parameter
 	epType := strings.TrimSpace(params.Get("type"))
-	chainID, asset := mapEasyPayType(epType)
+	chainID, asset, explicitChain := mapEasyPayType(epType)
+	// For generic `type=usdt` (no specific chain requested), degrade gracefully to hosted checkout
+	// chain selection if the default chain is not permitted by the tenant's plan.
+	if chainID != "" && !explicitChain && h.orders != nil {
+		if err := h.orders.CheckChainAccess(r.Context(), proj.TenantID, chainID); err != nil {
+			chainID, asset = "", ""
+		}
+	}
 
 	metaBytes, _ := json.Marshal(security.EasyPayOrderMeta{
 		Protocol: security.EasyPayProtocol,
@@ -157,8 +164,10 @@ func (h *Handler) createFromEasyPay(r *http.Request) (*domain.Project, *domain.O
 		NotifyURL:       params.Get("notify_url"), // validated against SSRF inside order.Service
 		MetadataJSON:    string(metaBytes),
 	})
-	if err != nil && chainID != "" && (errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrFingerprintExhausted)) {
-		// Only fall back to delayed network selection when the mapped channel has no wallet or pool is exhausted.
+	canFallback := errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrFingerprintExhausted) ||
+		(!explicitChain && errors.Is(err, domain.ErrInvalidInput))
+	if err != nil && chainID != "" && canFallback {
+		// Fall back to delayed network selection when the mapped channel is unavailable or pool is exhausted.
 		o, err = h.orders.CreateOrder(r.Context(), order.CreateOrderInput{
 			Project:         proj,
 			MerchantOrderID: outTradeNo,
@@ -195,19 +204,21 @@ func mapEasyPayDomainStatus(err error) int {
 	}
 }
 
-func mapEasyPayType(payType string) (string, string) {
+func mapEasyPayType(payType string) (string, string, bool) {
 	switch strings.ToLower(strings.TrimSpace(payType)) {
-	case "usdt", "usdt_trc20", "trc20":
-		return "tron", "USDT"
+	case "usdt":
+		return "tron", "USDT", false
+	case "usdt_trc20", "trc20":
+		return "tron", "USDT", true
 	case "usdt_bsc", "bep20":
-		return "bsc", "USDT"
+		return "bsc", "USDT", true
 	case "usdc_base":
-		return "base", "USDC"
+		return "base", "USDC", true
 	case "usdc_sol", "usdc_solana":
-		return "solana", "USDC"
+		return "solana", "USDC", true
 	case "usdt_sol", "usdt_solana":
-		return "solana", "USDT"
+		return "solana", "USDT", true
 	default:
-		return "", "" // let user select chain on hosted checkout
+		return "", "", false // let user select chain on hosted checkout
 	}
 }

@@ -13,6 +13,7 @@ import (
 )
 
 func TestSolanaScanner_ScanBlockRangeAndCaches(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
 	const (
 		merchantOwner = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
 		merchantATA   = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
@@ -248,6 +249,7 @@ func TestSolanaScanner_ScanBlockRangeAndCaches(t *testing.T) {
 }
 
 func TestSolanaScanner_GetTxStatus(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string            `json:"method"`

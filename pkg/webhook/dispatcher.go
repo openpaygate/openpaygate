@@ -58,16 +58,25 @@ func WithDeliveryPolicy(policy DeliveryPolicy) Option {
 	}
 }
 
+// WithTenantConcurrencyResolver dynamically resolves the per-tenant concurrency cap for a tenantID.
+// Returning <= 0 falls back to the static perTenantLimit (0 = unlimited).
+func WithTenantConcurrencyResolver(fn func(tenantID string) int) Option {
+	return func(d *Dispatcher) {
+		d.tenantConcurrencyResolver = fn
+	}
+}
+
 type Dispatcher struct {
-	store             domain.Store
-	masterKey         []byte
-	client            *http.Client
-	allowHTTP         bool
-	skipURLValidation bool // test-only hook for httptest.NewServer loopback targets
-	pollInterval      time.Duration
-	nudgeCh           chan struct{}
-	perTenantLimit    int
-	deliveryPolicy    DeliveryPolicy
+	store                     domain.Store
+	masterKey                 []byte
+	client                    *http.Client
+	allowHTTP                 bool
+	skipURLValidation         bool // test-only hook for httptest.NewServer loopback targets
+	pollInterval              time.Duration
+	nudgeCh                   chan struct{}
+	perTenantLimit            int
+	tenantConcurrencyResolver func(tenantID string) int
+	deliveryPolicy            DeliveryPolicy
 
 	demoInternalURL      string
 	demoInternalReceiver func(req *http.Request) (int, []byte)
@@ -153,7 +162,7 @@ func (d *Dispatcher) processBatch(ctx context.Context) int {
 
 	sem := make(chan struct{}, webhookConcurrency)
 	var tenantSems map[string]chan struct{}
-	if d.perTenantLimit > 0 {
+	if d.perTenantLimit > 0 || d.tenantConcurrencyResolver != nil {
 		tenantSems = make(map[string]chan struct{})
 	}
 	var wg sync.WaitGroup
@@ -166,8 +175,16 @@ func (d *Dispatcher) processBatch(ctx context.Context) int {
 			tid := item.TenantID
 			tSem = tenantSems[tid]
 			if tSem == nil {
-				tSem = make(chan struct{}, d.perTenantLimit)
-				tenantSems[tid] = tSem
+				limit := d.perTenantLimit
+				if d.tenantConcurrencyResolver != nil {
+					if custom := d.tenantConcurrencyResolver(tid); custom > 0 {
+						limit = custom
+					}
+				}
+				if limit > 0 {
+					tSem = make(chan struct{}, limit)
+					tenantSems[tid] = tSem
+				}
 			}
 		}
 		wg.Add(1)

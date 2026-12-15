@@ -489,3 +489,71 @@ func TestSettlement_TransientMissingReceipt_GraceWindow(t *testing.T) {
 		t.Fatalf("expected missing receipt past grace window to roll back order to pending, got %s", gotReorg.Status)
 	}
 }
+
+func TestSettlement_ShallowReorgReincludedInNewBlock(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "shallow_reorg.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	now := time.Now().UTC()
+	proj := &domain.Project{
+		ID: "proj_sr", TenantID: "default", Name: "Shallow Reorg Shop",
+		APIKey: "pk_sr", APISecretEnc: "enc", OrderTTLSeconds: 1800, GracePeriodSeconds: 1800, CreatedAt: now,
+	}
+	if err := st.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	walletAddr := "0x5555555555555555555555555555555555555555"
+	ord := &domain.Order{
+		ID: "ord_sr", TenantID: "default", ProjectID: proj.ID, MerchantOrderID: "SR-1", CheckoutToken: "chk_sr",
+		FiatCurrency: "USD", FiatAmount: decimal.RequireFromString("10.00"), LockedRate: decimal.NewFromInt(1),
+		Chain: "base", Asset: "USDC", ReceiveAddress: walletAddr, ExpectedAmount: decimal.RequireFromString("10.0001"),
+		PaidAmount: decimal.Zero, RequiredConfirmations: 3, Status: domain.OrderStatusPending, Version: 1,
+		ExpiresAt: now.Add(30 * time.Minute), GraceUntil: now.Add(60 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateOrder(ctx, ord); err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+
+	sc := mock.NewScanner("base", 1001)
+	sc.EmitTransfer(domain.TransferEvent{
+		Chain: "base", Asset: "USDC", TxHash: "0xtx_shallow", LogIndex: 0,
+		BlockNumber: 1001, BlockHash: "0xblk1001_old",
+		FromAddress: "0x6666666666666666666666666666666666666666", ToAddress: walletAddr,
+		AmountRaw: "10000100", Decimals: 6,
+	})
+	svc := settlement.NewService(st, nil)
+	evs, _ := sc.ScanBlockRange(ctx, 1001, 1001, []string{walletAddr})
+	if err := svc.HandleTransferEvents(ctx, "base", 1001, evs); err != nil {
+		t.Fatalf("handle transfer: %v", err)
+	}
+
+	// Shallow reorg: tx is not reverted, just re-included in canonical block 1002 with a new blockHash.
+	sc.SimulateShallowReorg("0xtx_shallow", 1002, "0xblk1002_new")
+	if err := svc.AdvanceConfirmations(ctx, "base", 1002, sc); err != nil {
+		t.Fatalf("advance after shallow reorg: %v", err)
+	}
+	got, _ := st.GetOrderByID(ctx, "default", ord.ID)
+	if got.Status == domain.OrderStatusPending {
+		t.Fatalf("shallow reorg re-included in new block MUST NOT roll back order to pending")
+	}
+	txs, _ := st.ListTransactionsByOrder(ctx, ord.ID)
+	if len(txs) != 1 || txs[0].IsReorged || txs[0].BlockNumber != 1002 || txs[0].BlockHash != "0xblk1002_new" {
+		t.Fatalf("expected tx updated in place to block 1002/0xblk1002_new without is_reorged, got %+v", txs)
+	}
+
+	// Advance confirmations to >= 3 -> order MUST settle to paid.
+	if err := svc.AdvanceConfirmations(ctx, "base", 1005, sc); err != nil {
+		t.Fatalf("advance to finalized: %v", err)
+	}
+	got, _ = st.GetOrderByID(ctx, "default", ord.ID)
+	if got.Status != domain.OrderStatusPaid {
+		t.Fatalf("expected order to settle to paid after shallow reorg recovery, got %s", got.Status)
+	}
+}

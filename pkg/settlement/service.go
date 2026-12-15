@@ -295,7 +295,7 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 			oldConfs := ct.Confirmations
 			oldReorged := ct.IsReorged
 
-			isReorged := missingAfterGrace || res.reverted || res.blkNum == 0 || (res.blkHash != "" && ct.BlockHash != "" && res.blkHash != ct.BlockHash)
+			isReorged := missingAfterGrace || res.reverted || res.blkNum == 0
 			if isReorged {
 				slog.Warn("chain reorg or revert detected; rolling back tx",
 					"chain", chainID, "tenant_id", ct.TenantID, "order_id", *ct.OrderID,
@@ -311,6 +311,12 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 					Body:      fmt.Sprintf("Order: %s\nChain: %s | Asset: %s\nAmount: %s\nReorged Tx: %s", *ct.OrderID, chainID, ct.Asset, ct.Amount.String(), ct.TxHash),
 				})
 			} else {
+				if res.blkHash != "" && ct.BlockHash != "" && res.blkHash != ct.BlockHash {
+					slog.Warn("shallow chain reorg detected; tx re-included in new canonical block",
+						"chain", chainID, "tenant_id", ct.TenantID, "order_id", *ct.OrderID,
+						"tx_hash", ct.TxHash, "old_block", ct.BlockNumber, "new_block", res.blkNum,
+						"old_hash", ct.BlockHash, "new_hash", res.blkHash)
+				}
 				newConfs := calcConfirmations(res.blkNum, latestBlock)
 				if ct.BlockNumber == res.blkNum && ct.Confirmations == newConfs && (res.blkHash == "" || ct.BlockHash == res.blkHash) {
 					// Nothing changed for this tx; still check if order needs state catch-up if already met confs.

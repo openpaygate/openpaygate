@@ -21,12 +21,27 @@ func SafeTrustedProxyRealIP(next http.Handler) http.Handler {
 	return NewSafeTrustedProxyRealIP(nil)(next)
 }
 
+// RealIPOptions controls trusted-proxy Real-IP extraction behavior.
+type RealIPOptions struct {
+	TrustedCIDRs        []string
+	TrustCFConnectingIP bool
+}
+
 // NewSafeTrustedProxyRealIP returns middleware that trusts forwarded headers only when the direct peer
 // matches one of the configured trustedCIDRs (or private/loopback/link-local when trustedCIDRs is empty),
 // joining all X-Forwarded-For header values and walking right-to-left past trusted proxy hops.
 func NewSafeTrustedProxyRealIP(trustedCIDRs []string) func(http.Handler) http.Handler {
+	return NewSafeTrustedProxyRealIPWithOptions(RealIPOptions{
+		TrustedCIDRs:        trustedCIDRs,
+		TrustCFConnectingIP: true,
+	})
+}
+
+// NewSafeTrustedProxyRealIPWithOptions behaves like NewSafeTrustedProxyRealIP while allowing callers to
+// disable CF-Connecting-IP precedence when deployed behind a non-Cloudflare reverse proxy.
+func NewSafeTrustedProxyRealIPWithOptions(opts RealIPOptions) func(http.Handler) http.Handler {
 	var prefixes []netip.Prefix
-	for _, raw := range trustedCIDRs {
+	for _, raw := range opts.TrustedCIDRs {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
@@ -56,7 +71,7 @@ func NewSafeTrustedProxyRealIP(trustedCIDRs []string) func(http.Handler) http.Ha
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			peerIP, err := netip.ParseAddr(ExtractHostIP(r.RemoteAddr))
 			if err == nil && isTrusted(peerIP) {
-				if clientIP := extractRightmostClientIP(r, isTrusted); clientIP != "" {
+				if clientIP := extractRightmostClientIP(r, isTrusted, opts.TrustCFConnectingIP); clientIP != "" {
 					r.RemoteAddr = clientIP
 				}
 			}
@@ -70,12 +85,14 @@ func isTrustedProxyIP(ip netip.Addr) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
-func extractRightmostClientIP(r *http.Request, isTrusted func(netip.Addr) bool) string {
-	// Prefer Cloudflare's single-value authoritative edge header when arriving via a trusted proxy (e.g. cloudflared).
-	if cfVals := r.Header.Values("CF-Connecting-IP"); len(cfVals) == 1 {
-		if cfIP := strings.TrimSpace(cfVals[0]); cfIP != "" {
-			if addr, err := netip.ParseAddr(cfIP); err == nil {
-				return addr.Unmap().String()
+func extractRightmostClientIP(r *http.Request, isTrusted func(netip.Addr) bool, trustCFHeader bool) string {
+	// Prefer Cloudflare's single-value authoritative edge header only when explicitly enabled for Cloudflare/cloudflared topologies.
+	if trustCFHeader {
+		if cfVals := r.Header.Values("CF-Connecting-IP"); len(cfVals) == 1 {
+			if cfIP := strings.TrimSpace(cfVals[0]); cfIP != "" {
+				if addr, err := netip.ParseAddr(cfIP); err == nil {
+					return addr.Unmap().String()
+				}
 			}
 		}
 	}

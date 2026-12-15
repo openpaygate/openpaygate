@@ -63,6 +63,18 @@ func (s *Scanner) SimulateReorg(txHash string) {
 	}
 }
 
+// SimulateShallowReorg moves a non-reverted tx to a new canonical block number and hash.
+func (s *Scanner) SimulateShallowReorg(txHash string, newBlock uint64, newBlockHash string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rec, ok := s.txs[txHash]; ok {
+		rec.blockNumber = newBlock
+		rec.blockHash = newBlockHash
+		rec.reverted = false
+		s.txs[txHash] = rec
+	}
+}
+
 func (s *Scanner) GetLatestBlock(_ context.Context) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

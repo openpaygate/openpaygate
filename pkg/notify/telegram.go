@@ -10,10 +10,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var telegramBotTokenRE = regexp.MustCompile(`^\d+:[A-Za-z0-9_-]{20,}$`)
 
 type tgMessage struct {
 	title string
@@ -23,15 +26,17 @@ type tgMessage struct {
 // TelegramNotifier sends non-blocking operational alerts via a bounded queue (no unbounded goroutines)
 // and strips BOT_TOKEN from all error logs.
 type TelegramNotifier struct {
-	mu       sync.RWMutex
-	enabled  bool
-	botToken string
-	chatID   string
-	client   *http.Client
-	queue    chan tgMessage
-	once     sync.Once
-	closeCh  chan struct{}
-	closed   bool
+	mu           sync.RWMutex
+	enabled      bool
+	botToken     string
+	chatID       string
+	client       *http.Client
+	queue        chan tgMessage
+	once         sync.Once
+	workerCtx    context.Context
+	workerCancel context.CancelFunc
+	done         chan struct{}
+	closed       bool
 }
 
 func NewTelegramNotifier(botToken, chatID string) *TelegramNotifier {
@@ -44,13 +49,21 @@ func NewTelegramNotifier(botToken, chatID string) *TelegramNotifier {
 }
 
 func NewDynamicTelegramNotifier(enabled bool, botToken, chatID string) *TelegramNotifier {
+	wCtx, wCancel := context.WithCancel(context.Background())
 	t := &TelegramNotifier{
 		enabled:  enabled,
 		botToken: strings.TrimSpace(botToken),
 		chatID:   strings.TrimSpace(chatID),
-		client:   &http.Client{Timeout: 5 * time.Second},
-		queue:    make(chan tgMessage, 64),
-		closeCh:  make(chan struct{}),
+		client: &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		queue:        make(chan tgMessage, 64),
+		workerCtx:    wCtx,
+		workerCancel: wCancel,
+		done:         make(chan struct{}),
 	}
 	t.startWorker()
 	return t
@@ -59,13 +72,14 @@ func NewDynamicTelegramNotifier(enabled bool, botToken, chatID string) *Telegram
 func (t *TelegramNotifier) startWorker() {
 	t.once.Do(func() {
 		go func() {
+			defer close(t.done)
 			for {
 				select {
-				case <-t.closeCh:
+				case <-t.workerCtx.Done():
 					return
 				case msg := <-t.queue:
-					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-					if err := t.Send(ctx, msg.title, msg.body); err != nil {
+					ctx, cancel := context.WithTimeout(t.workerCtx, 6*time.Second)
+					if err := t.Send(ctx, msg.title, msg.body); err != nil && t.workerCtx.Err() == nil {
 						slog.Warn("telegram alert failed", "title", msg.title, "err", err)
 					}
 					cancel()
@@ -75,17 +89,26 @@ func (t *TelegramNotifier) startWorker() {
 	})
 }
 
-// Close stops the background worker goroutine cleanly. Safe to call multiple times or on nil.
+// Close cancels the background worker and waits briefly for any in-flight alert to terminate cleanly.
 func (t *TelegramNotifier) Close() {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
+	alreadyClosed := t.closed
 	if !t.closed {
 		t.closed = true
-		close(t.closeCh)
+		if t.workerCancel != nil {
+			t.workerCancel()
+		}
 	}
 	t.mu.Unlock()
+	if !alreadyClosed && t.done != nil {
+		select {
+		case <-t.done:
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 func (t *TelegramNotifier) Update(enabled bool, botToken, chatID string) {
@@ -126,6 +149,9 @@ func (t *TelegramNotifier) Send(ctx context.Context, title, body string) error {
 	botToken, chatID, ok := t.credentials()
 	if !ok {
 		return nil
+	}
+	if !telegramBotTokenRE.MatchString(botToken) {
+		return fmt.Errorf("invalid telegram bot token format")
 	}
 	// Plain text avoids Markdown 400 errors on underscores in order IDs / hashes.
 	payload, err := json.Marshal(map[string]any{

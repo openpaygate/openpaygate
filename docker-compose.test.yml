@@ -93,6 +93,7 @@ services:
       - DB_DSN=/src/data/openpaygate.db
       - BASE_RPC_URLS=http://anvil:8545
       - BSC_RPC_URLS=http://anvil:8545
+      - ALLOW_PRIVATE_RPC=true
       - SESSION_COOKIE_SECURE=false
       - WEBHOOK_ALLOW_HTTP=true
     volumes:

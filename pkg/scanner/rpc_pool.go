@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openpaygate/openpaygate/pkg/security"
 )
 
 const maxRPCResponseBytes = 4 << 20 // 4 MiB safety cap against OOM
@@ -122,9 +125,22 @@ func NewRPCClient(urls []string, timeout time.Duration, headers map[string]strin
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
+	allowPrivate := strings.EqualFold(os.Getenv("ALLOW_PRIVATE_RPC"), "true")
+	var httpClient *http.Client
+	if allowPrivate {
+		httpClient = &http.Client{
+			Timeout:   timeout,
+			Transport: SharedTransport(),
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	} else {
+		httpClient = security.NewSafeWebhookClient(timeout)
+	}
 	return &RPCClient{
 		Pool:    NewRPCPool(urls),
-		Client:  &http.Client{Timeout: timeout, Transport: SharedTransport()},
+		Client:  httpClient,
 		Headers: headers,
 	}
 }
@@ -139,6 +155,12 @@ func DrainAndClose(body io.ReadCloser) {
 
 // CallJSONRPC executes a JSON-RPC 2.0 request with automatic failover across configured endpoints.
 func (c *RPCClient) CallJSONRPC(ctx context.Context, method string, params any, result any) error {
+	_, err := c.CallJSONRPCWithEndpoint(ctx, method, params, result)
+	return err
+}
+
+// CallJSONRPCWithEndpoint executes a JSON-RPC 2.0 request and also returns the endpoint URL that served the response.
+func (c *RPCClient) CallJSONRPCWithEndpoint(ctx context.Context, method string, params any, result any) (string, error) {
 	reqBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -146,19 +168,21 @@ func (c *RPCClient) CallJSONRPC(ctx context.Context, method string, params any, 
 		"params":  params,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	attempts := max(min(c.Pool.Len(), 3), 1)
 	var lastErr error
+	var lastEndpoint string
 	for i := 0; i < attempts; i++ {
 		endpoint, err := c.Pool.Pick()
 		if err != nil {
-			return err
+			return "", err
 		}
+		lastEndpoint = endpoint
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 		if err != nil {
-			return err
+			return endpoint, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range c.Headers {
@@ -194,7 +218,7 @@ func (c *RPCClient) CallJSONRPC(ctx context.Context, method string, params any, 
 			rpcErr := fmt.Errorf("rpc %s error %d: %s", method, env.Error.Code, env.Error.Message)
 			// Do not trip circuit breaker or fail over on client/range errors (-32005 / -32602 / dRPC 35).
 			if env.Error.Code == -32005 || env.Error.Code == -32602 || env.Error.Code == 35 {
-				return rpcErr
+				return endpoint, rpcErr
 			}
 			c.Pool.ReportFailure(endpoint)
 			lastErr = rpcErr
@@ -202,11 +226,11 @@ func (c *RPCClient) CallJSONRPC(ctx context.Context, method string, params any, 
 		}
 		c.Pool.ReportSuccess(endpoint)
 		if result == nil || len(env.Result) == 0 || string(env.Result) == "null" {
-			return nil
+			return endpoint, nil
 		}
-		return json.Unmarshal(env.Result, result)
+		return endpoint, json.Unmarshal(env.Result, result)
 	}
-	return lastErr
+	return lastEndpoint, lastErr
 }
 
 // DoJSON executes a REST GET/POST JSON call against baseEndpoint+path with automatic failover.

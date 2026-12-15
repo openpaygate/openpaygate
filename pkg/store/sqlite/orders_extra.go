@@ -114,7 +114,8 @@ func (q *repo) FindMatchingOrderForTransfer(ctx context.Context, ch, asset, rece
 	return nil, domain.ErrNotFound
 }
 
-// ExpireOverdueOrders atomically expires up to 200 overdue orders in a single UPDATE ... RETURNING statement.
+// ExpireOverdueOrders atomically expires up to 200 overdue orders (including underpaid orders past grace_until)
+// in a single UPDATE ... RETURNING statement.
 func (q *repo) ExpireOverdueOrders(ctx context.Context, now time.Time) ([]*domain.Order, error) {
 	ts := now.UTC()
 	rows, err := q.w.QueryContext(ctx, `
@@ -122,11 +123,12 @@ func (q *repo) ExpireOverdueOrders(ctx context.Context, now time.Time) ([]*domai
 		SET status = 'expired', updated_at = ?, version = version + 1
 		WHERE id IN (
 			SELECT id FROM orders
-			WHERE status IN ('created', 'pending') AND expires_at <= ?
+			WHERE (status IN ('created', 'pending') AND expires_at <= ?)
+			   OR (status = 'underpaid' AND grace_until <= ?)
 			ORDER BY expires_at ASC LIMIT 200
 		)
 		RETURNING `+orderCols,
-		ts, ts,
+		ts, ts, ts,
 	)
 	if err != nil {
 		return nil, err
@@ -159,9 +161,10 @@ func (q *repo) ListUnconfirmedTransactions(ctx context.Context, ch string) ([]*d
 		       t.from_address, t.to_address, t.amount, t.confirmations, t.is_reorged, t.detected_at
 		FROM chain_transactions t
 		INNER JOIN orders o ON o.id = t.order_id
-		WHERE t.chain = ? AND t.is_reorged = 0
+		WHERE o.chain = ?
+		  AND t.chain = ? AND t.is_reorged = 0
 		  AND o.status IN ('detected', 'confirming', 'underpaid')
-		ORDER BY t.block_number ASC`, ch,
+		ORDER BY t.block_number ASC`, ch, ch,
 	)
 	if err != nil {
 		return nil, err

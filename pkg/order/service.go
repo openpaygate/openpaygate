@@ -89,6 +89,17 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 		}
 	}
 
+	// Resolve FX rate BEFORE acquiring the per-tenant creation lock so upstream HTTP latency never stalls concurrent orders.
+	rateCtx := domain.WithTenantID(ctx, in.Project.TenantID)
+	usdPerFiat, err := s.rates.GetUSDPerFiat(rateCtx, in.FiatCurrency)
+	if err != nil {
+		return nil, err
+	}
+	baseUSD := in.FiatAmount.Mul(usdPerFiat).Round(2)
+	if baseUSD.LessThanOrEqual(decimal.Zero) {
+		return nil, fmt.Errorf("%w: converted USD amount must be at least 0.01", domain.ErrInvalidInput)
+	}
+
 	if s.quota != nil {
 		// Serialize quota check + order persistence per tenant to prevent concurrent bursts
 		// from bypassing ConcurrentUnpaidLimit / MonthlyPaidOrdersLimit via TOCTOU.
@@ -108,16 +119,6 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 		if err := s.quota.AllowCreateOrder(ctx, in.Project.TenantID); err != nil {
 			return nil, err
 		}
-	}
-
-	rateCtx := domain.WithTenantID(ctx, in.Project.TenantID)
-	usdPerFiat, err := s.rates.GetUSDPerFiat(rateCtx, in.FiatCurrency)
-	if err != nil {
-		return nil, err
-	}
-	baseUSD := in.FiatAmount.Mul(usdPerFiat).Round(2)
-	if baseUSD.LessThanOrEqual(decimal.Zero) {
-		return nil, fmt.Errorf("%w: converted USD amount must be at least 0.01", domain.ErrInvalidInput)
 	}
 
 	now := time.Now().UTC()

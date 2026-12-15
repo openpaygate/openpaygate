@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/openpaygate/openpaygate/pkg/chain"
@@ -23,11 +23,11 @@ func init() {
 const erc20TransferTopic0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
 type Scanner struct {
-	chainID         string
-	expectedChainID uint64
-	chainVerified   atomic.Bool
-	rpc             *scanner.RPCClient
-	contracts       map[string]chain.TokenMeta // canonical EIP-55 address -> TokenMeta
+	chainID           string
+	expectedChainID   uint64
+	verifiedEndpoints sync.Map // endpoint URL -> struct{}
+	rpc               *scanner.RPCClient
+	contracts         map[string]chain.TokenMeta // canonical EIP-55 address -> TokenMeta
 }
 
 func NewScanner(chainID string, rpcURLs []string) (*Scanner, error) {
@@ -54,11 +54,19 @@ func NewScanner(chainID string, rpcURLs []string) (*Scanner, error) {
 func (s *Scanner) ChainID() string { return s.chainID }
 
 func (s *Scanner) verifyChainIDOnce(ctx context.Context) error {
-	if s.expectedChainID == 0 || s.chainVerified.Load() {
+	if s.expectedChainID == 0 {
+		return nil
+	}
+	curEP, err := s.rpc.Pool.Pick()
+	if err != nil {
+		return err
+	}
+	if _, ok := s.verifiedEndpoints.Load(curEP); ok {
 		return nil
 	}
 	var hexID string
-	if err := s.rpc.CallJSONRPC(ctx, "eth_chainId", []any{}, &hexID); err != nil {
+	usedEP, err := s.rpc.CallJSONRPCWithEndpoint(ctx, "eth_chainId", []any{}, &hexID)
+	if err != nil {
 		// Allow minimal test mocks that don't implement eth_chainId, but retry next time.
 		return nil
 	}
@@ -67,18 +75,40 @@ func (s *Scanner) verifyChainIDOnce(ctx context.Context) error {
 		return nil
 	}
 	if got != s.expectedChainID {
-		return fmt.Errorf("EVM chainId mismatch for %s: RPC returned %d, expected %d", s.chainID, got, s.expectedChainID)
+		if usedEP != "" {
+			s.rpc.Pool.ReportFailure(usedEP)
+		}
+		return fmt.Errorf("EVM chainId mismatch for %s on %s: RPC returned %d, expected %d", s.chainID, usedEP, got, s.expectedChainID)
 	}
-	s.chainVerified.Store(true)
+	if usedEP != "" {
+		s.verifiedEndpoints.Store(usedEP, struct{}{})
+	}
+	return nil
+}
+
+func (s *Scanner) callVerifiedJSONRPC(ctx context.Context, method string, params any, result any) error {
+	if err := s.verifyChainIDOnce(ctx); err != nil {
+		return err
+	}
+	usedEP, err := s.rpc.CallJSONRPCWithEndpoint(ctx, method, params, result)
+	if err != nil {
+		return err
+	}
+	// If CallJSONRPCWithEndpoint failed over mid-call to a backup endpoint that has not
+	// been verified yet, verify it now before trusting its response.
+	if s.expectedChainID != 0 && usedEP != "" {
+		if _, ok := s.verifiedEndpoints.Load(usedEP); !ok {
+			if err := s.verifyChainIDOnce(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
 func (s *Scanner) GetLatestBlock(ctx context.Context) (uint64, error) {
-	if err := s.verifyChainIDOnce(ctx); err != nil {
-		return 0, err
-	}
 	var hexNum string
-	if err := s.rpc.CallJSONRPC(ctx, "eth_blockNumber", []any{}, &hexNum); err != nil {
+	if err := s.callVerifiedJSONRPC(ctx, "eth_blockNumber", []any{}, &hexNum); err != nil {
 		return 0, err
 	}
 	return chain.DecodeHexUint64(hexNum)
@@ -122,7 +152,7 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 		}
 
 		var logs []rpcLog
-		if err := s.rpc.CallJSONRPC(ctx, "eth_getLogs", []any{filter}, &logs); err != nil {
+		if err := s.callVerifiedJSONRPC(ctx, "eth_getLogs", []any{filter}, &logs); err != nil {
 			return nil, err
 		}
 
@@ -181,7 +211,7 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 
 func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, string, bool, error) {
 	var receipt *rpcReceipt
-	if err := s.rpc.CallJSONRPC(ctx, "eth_getTransactionReceipt", []any{txHash}, &receipt); err != nil {
+	if err := s.callVerifiedJSONRPC(ctx, "eth_getTransactionReceipt", []any{txHash}, &receipt); err != nil {
 		return 0, "", false, err
 	}
 	if receipt == nil {

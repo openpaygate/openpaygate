@@ -9,6 +9,7 @@ import (
 )
 
 func TestEVMScanner_ScanLogsAndGetTxStatus(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string `json:"method"`
@@ -73,5 +74,57 @@ func TestEVMScanner_ScanLogsAndGetTxStatus(t *testing.T) {
 	blkNum, blkHash, reverted, err := sc.GetTxStatus(context.Background(), "0x0000000000000000000000000000000000000000000000000000000000000001")
 	if err != nil || blkNum != 1001 || blkHash != wantBlockHash || reverted {
 		t.Fatalf("unexpected tx status: blk=%d hash=%s reverted=%v err=%v", blkNum, blkHash, reverted, err)
+	}
+}
+
+func TestEVMScanner_VerifiesChainIDPerEndpoint(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
+	primaryFail := false
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if primaryFail {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_chainId":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": "0x2105"}) // Base 8453
+		case "eth_blockNumber":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": "0x64"})
+		}
+	}))
+	defer primary.Close()
+
+	wrongBackup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_chainId":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": "0x1"}) // Wrong: Ethereum mainnet
+		case "eth_blockNumber":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": "0x999"})
+		}
+	}))
+	defer wrongBackup.Close()
+
+	sc, err := NewScanner("base", []string{primary.URL, wrongBackup.URL})
+	if err != nil {
+		t.Fatalf("new scanner: %v", err)
+	}
+	// Primary succeeds and caches its own chainId verification.
+	if blk, err := sc.GetLatestBlock(context.Background()); err != nil || blk != 100 {
+		t.Fatalf("expected primary block 100, got %d err=%v", blk, err)
+	}
+	// Primary fails -> failover to wrongBackup -> MUST detect chainId mismatch instead of trusting primary's cached verification.
+	primaryFail = true
+	if _, err := sc.GetLatestBlock(context.Background()); err == nil {
+		t.Fatalf("expected chainId mismatch error after failing over to wrong-network backup RPC")
 	}
 }

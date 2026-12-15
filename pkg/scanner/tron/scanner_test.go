@@ -11,6 +11,7 @@ import (
 )
 
 func TestTronScanner_CachesTxStatusAndSendsMinTimestamp(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
 	var txInfoCalls atomic.Int32
 	var seenMinTS atomic.Bool
 
@@ -76,6 +77,7 @@ func TestTronScanner_CachesTxStatusAndSendsMinTimestamp(t *testing.T) {
 }
 
 func TestTronScanner_PaginationAndBlockHash(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
 	nowMS := time.Now().UTC().UnixMilli()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -152,6 +154,7 @@ func TestTronScanner_PaginationAndBlockHash(t *testing.T) {
 }
 
 func TestTronScanner_RejectsApprovalEvent(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
