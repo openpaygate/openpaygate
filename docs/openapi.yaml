@@ -1,0 +1,531 @@
+openapi: 3.1.0
+info:
+  title: OpenPayGate REST API
+  version: 0.1.0
+  summary: 100% non-custodial multi-chain stablecoin (USDT / USDC) payment gateway API
+  description: |
+    OpenPayGate provides HMAC-SHA256 authenticated merchant APIs for creating and querying
+    non-custodial stablecoin payment orders, plus public checkout state and Server-Sent Events (SSE)
+    endpoints for hosted or headless checkouts.
+
+    ## Request Signing (HMAC-SHA256)
+    All authenticated `/v1/*` merchant endpoints require three HTTP headers:
+    - `X-API-Key`: Your project's public API key (`opg_live_...`)
+    - `X-Timestamp`: Current Unix timestamp in seconds (must be within ±300s of server time)
+    - `X-Signature`: Lowercase hex `HMAC-SHA256(api_secret, "<timestamp>.<METHOD>.<path>.<raw_body>")`
+
+    Example signing string for `POST /v1/orders`:
+    ```text
+    1733740800.POST./v1/orders.{"merchant_order_id":"ORD-1001","fiat_currency":"USD","fiat_amount":"19.99"}
+    ```
+  license:
+    name: AGPL-3.0
+    url: https://www.gnu.org/licenses/agpl-3.0.html
+
+servers:
+  - url: http://localhost:8080
+    description: Local development instance
+  - url: https://pay.yourdomain.com
+    description: Production self-hosted instance
+
+tags:
+  - name: Health
+    description: Service health and version check
+  - name: Orders
+    description: Merchant order creation and status lookup (HMAC-SHA256 authenticated)
+  - name: Checkout
+    description: Public checkout state, channel selection, and real-time SSE stream
+  - name: Webhooks
+    description: Outbound HMAC-SHA256 signed order lifecycle notifications
+
+paths:
+  /v1/ping:
+    get:
+      tags: [Health]
+      summary: Ping service
+      operationId: ping
+      responses:
+        "200":
+          description: Service is reachable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service, version]
+                properties:
+                  service:
+                    type: string
+                    example: openpaygate
+                  version:
+                    type: string
+                    example: 0.1.0
+
+  /v1/orders:
+    post:
+      tags: [Orders]
+      summary: Create a payment order
+      description: |
+        Creates a new payment order. Omit `chain` and `asset` to let the payer choose any
+        enabled chain/token on the hosted checkout page (deferred channel selection).
+        Supply `Idempotency-Key` to safely retry requests without creating duplicate orders.
+      operationId: createOrder
+      security:
+        - ApiKeyHeader: []
+          TimestampHeader: []
+          SignatureHeader: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Unique key per merchant order attempt to guarantee idempotent creation.
+          schema:
+            type: string
+            maxLength: 128
+            example: order-1001-attempt-1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderRequest"
+      responses:
+        "201":
+          description: Order created (or existing idempotent order returned)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: Active amount fingerprint pool temporarily exhausted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+
+  /v1/orders/{order_id}:
+    get:
+      tags: [Orders]
+      summary: Get order by ID
+      operationId: getOrder
+      security:
+        - ApiKeyHeader: []
+          TimestampHeader: []
+          SignatureHeader: []
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema:
+            type: string
+            example: ord_019412ab3c4d
+      responses:
+        "200":
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/checkout/{checkout_token}/state:
+    get:
+      tags: [Checkout]
+      summary: Get public checkout state
+      description: Returns current payment instructions, confirmation progress, and available payment channels.
+      operationId: getCheckoutState
+      parameters:
+        - $ref: "#/components/parameters/CheckoutToken"
+      responses:
+        "200":
+          description: Current checkout state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutState"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/checkout/{checkout_token}/select:
+    post:
+      tags: [Checkout]
+      summary: Select or switch payment chain and asset
+      description: |
+        Selects a chain/asset for an order in `created` or `pending` status (before any on-chain transfer
+        is detected) and allocates a collision-safe amount fingerprint for the chosen watch-only wallet.
+      operationId: selectCheckoutChannel
+      parameters:
+        - $ref: "#/components/parameters/CheckoutToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chain, asset]
+              properties:
+                chain:
+                  type: string
+                  example: base
+                asset:
+                  type: string
+                  example: USDC
+      responses:
+        "200":
+          description: Updated checkout state with receive address and expected amount
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutState"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/checkout/{checkout_token}/events:
+    get:
+      tags: [Checkout]
+      summary: Stream real-time checkout updates (SSE)
+      description: |
+        Server-Sent Events (`text/event-stream`) stream emitting JSON-encoded `CheckoutState`
+        snapshots whenever the order changes state, plus `: ping` heartbeats every 25 seconds.
+        The stream closes automatically once the order reaches a terminal state
+        (`paid`, `overpaid`, `expired`, or `cancelled`).
+      operationId: streamCheckoutEvents
+      parameters:
+        - $ref: "#/components/parameters/CheckoutToken"
+      responses:
+        "200":
+          description: SSE stream of CheckoutState JSON frames
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                example: "data: {\"order_id\":\"ord_...\",\"status\":\"paid\"}\n\n"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/ErrorResponse"
+
+webhooks:
+  orderLifecycle:
+    post:
+      tags: [Webhooks]
+      summary: Order lifecycle webhook delivery
+      description: |
+        OpenPayGate delivers signed POST requests via its Transactional Outbox with exponential backoff.
+        Verify authenticity with `X-Webhook-Timestamp` and `X-Webhook-Signature`:
+        `HMAC-SHA256(webhook_secret, "<timestamp>.<raw_json_body>")`.
+      parameters:
+        - name: X-Webhook-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            example: wh_9f8e7d6c5b4a3210
+        - name: X-Webhook-Timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Webhook-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookPayload"
+      responses:
+        "200":
+          description: Merchant acknowledged receipt (any 2xx stops retries)
+
+components:
+  securitySchemes:
+    ApiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    TimestampHeader:
+      type: apiKey
+      in: header
+      name: X-Timestamp
+    SignatureHeader:
+      type: apiKey
+      in: header
+      name: X-Signature
+
+  parameters:
+    CheckoutToken:
+      name: checkout_token
+      in: path
+      required: true
+      description: Public opaque token returned in `OrderResponse.checkout_token`.
+      schema:
+        type: string
+        example: chk_9a8b7c6d5e4f
+
+  responses:
+    ErrorResponse:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorBody"
+
+  schemas:
+    OrderStatus:
+      type: string
+      enum:
+        - created
+        - pending
+        - detected
+        - confirming
+        - paid
+        - underpaid
+        - overpaid
+        - expired
+        - cancelled
+
+    CreateOrderRequest:
+      type: object
+      required: [merchant_order_id, fiat_currency, fiat_amount]
+      properties:
+        merchant_order_id:
+          type: string
+          description: Merchant's own unique order reference.
+          example: ORD-2026-1001
+        fiat_currency:
+          type: string
+          description: 3-letter fiat currency code (e.g. USD, CNY, EUR, HKD, GBP, JPY).
+          example: USD
+        fiat_amount:
+          type: string
+          description: Decimal fiat amount as a string to preserve precision.
+          example: "19.99"
+        chain:
+          type: string
+          description: Optional chain ID (`tron`, `solana`, `bsc`, `base`, `ethereum`, `polygon`, `arbitrum`). Omit for deferred payer selection.
+          example: base
+        asset:
+          type: string
+          description: Optional stablecoin symbol (`USDT`, `USDC`, `USDT0`). Required if `chain` is specified.
+          example: USDC
+        redirect_url:
+          type: string
+          format: uri
+          description: Optional HTTPS/HTTP URL to redirect the payer to after payment completes.
+          example: https://shop.example.com/orders/ORD-2026-1001/thanks
+        notify_url:
+          type: string
+          format: uri
+          description: Optional per-order webhook URL overriding the project's default webhook URL.
+          example: https://shop.example.com/webhooks/openpaygate
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Arbitrary JSON metadata attached to the order and echoed in webhooks.
+
+    OrderResponse:
+      type: object
+      required:
+        - order_id
+        - checkout_token
+        - checkout_url
+        - status
+        - expected_amount
+        - paid_amount
+        - expires_at
+      properties:
+        order_id:
+          type: string
+          example: ord_019412ab3c4d
+        checkout_token:
+          type: string
+          example: chk_9a8b7c6d5e4f
+        checkout_url:
+          type: string
+          format: uri
+          example: https://pay.yourdomain.com/checkout/chk_9a8b7c6d5e4f
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        chain:
+          type: string
+          example: base
+        asset:
+          type: string
+          example: USDC
+        receive_address:
+          type: string
+          example: "0x1111111111111111111111111111111111111111"
+        expected_amount:
+          type: string
+          example: "19.9942"
+        paid_amount:
+          type: string
+          example: "0"
+        expires_at:
+          type: string
+          format: date-time
+
+    CheckoutChannel:
+      type: object
+      required: [chain, asset, label]
+      properties:
+        chain:
+          type: string
+          example: base
+        chain_name:
+          type: string
+          example: Base
+        token_standard:
+          type: string
+          example: ERC-20
+        asset:
+          type: string
+          example: USDC
+        contract_address:
+          type: string
+          example: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        explorer_token_url:
+          type: string
+          format: uri
+        label:
+          type: string
+          example: Base (USDC)
+
+    CheckoutState:
+      type: object
+      required:
+        - order_id
+        - status
+        - fiat_currency
+        - fiat_amount
+        - expected_amount
+        - paid_amount
+        - confirmations
+        - required_confirmations
+        - remaining_seconds
+        - expires_at
+        - available_channels
+      properties:
+        order_id:
+          type: string
+        project_name:
+          type: string
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        fiat_currency:
+          type: string
+        fiat_amount:
+          type: string
+        chain:
+          type: string
+        chain_name:
+          type: string
+        chain_family:
+          type: string
+          enum: ["", evm, tron, solana]
+        token_standard:
+          type: string
+        asset:
+          type: string
+        contract_address:
+          type: string
+        decimals:
+          type: integer
+          example: 6
+        evm_chain_id:
+          type: integer
+          example: 8453
+        explorer_token_url:
+          type: string
+        receive_address:
+          type: string
+        expected_amount:
+          type: string
+        paid_amount:
+          type: string
+        confirmations:
+          type: integer
+        required_confirmations:
+          type: integer
+        tx_hash:
+          type: string
+        explorer_tx_url:
+          type: string
+        remaining_seconds:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+        redirect_url:
+          type: string
+        available_channels:
+          type: array
+          items:
+            $ref: "#/components/schemas/CheckoutChannel"
+
+    WebhookPayload:
+      type: object
+      required: [event, timestamp, data]
+      properties:
+        event:
+          type: string
+          example: order.paid
+        timestamp:
+          type: integer
+          format: int64
+        data:
+          type: object
+          properties:
+            order_id:
+              type: string
+            merchant_order_id:
+              type: string
+            status:
+              $ref: "#/components/schemas/OrderStatus"
+            chain:
+              type: string
+            asset:
+              type: string
+            expected_amount:
+              type: string
+            paid_amount:
+              type: string
+            tx_hash:
+              type: string
+            tx_hashes:
+              type: array
+              items:
+                type: string
+            paid_at:
+              type: ["string", "null"]
+              format: date-time
+
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: invalid signature

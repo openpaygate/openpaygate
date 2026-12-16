@@ -755,7 +755,11 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	offset = max(offset, 0)
 	list, total, err := h.store.ListOrdersFiltered(r.Context(), "default", domain.OrderFilter{
-		Status: q.Get("status"), Query: q.Get("q"), Limit: limit, Offset: offset,
+		ProjectID: strings.TrimSpace(q.Get("project_id")),
+		Status:    strings.TrimSpace(q.Get("status")),
+		Query:     strings.TrimSpace(q.Get("q")),
+		Limit:     limit,
+		Offset:    offset,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "db error")
@@ -805,32 +809,77 @@ func (h *Handler) bindOrphanTransaction(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) exportOrdersCSV(w http.ResponseWriter, r *http.Request) {
-	list, _, err := h.store.ListOrdersFiltered(r.Context(), "default", domain.OrderFilter{
-		Status: strings.TrimSpace(r.URL.Query().Get("status")),
-		Query:  strings.TrimSpace(r.URL.Query().Get("q")),
-		Limit:  500,
-	})
+	const (
+		chunkSize = 500
+		maxRows   = 10000
+	)
+	q := r.URL.Query()
+	baseFilter := domain.OrderFilter{
+		ProjectID: strings.TrimSpace(q.Get("project_id")),
+		Status:    strings.TrimSpace(q.Get("status")),
+		Query:     strings.TrimSpace(q.Get("q")),
+		Limit:     chunkSize,
+	}
+
+	firstChunk, _, err := h.store.ListOrdersFiltered(r.Context(), "default", baseFilter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "db error")
 		return
 	}
+
+	filename := fmt.Sprintf("openpaygate-orders-%s.csv", time.Now().UTC().Format("2006-01-02"))
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="openpaygate-orders.csv"`)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	// UTF-8 BOM for seamless Excel compatibility with non-ASCII merchant order IDs.
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"order_id", "merchant_order_id", "fiat_currency", "fiat_amount", "chain", "asset", "receive_address", "expected_amount", "paid_amount", "status", "created_at", "paid_at"})
-	for _, o := range list {
-		paidAt := ""
-		if o.PaidAt != nil {
-			paidAt = o.PaidAt.UTC().Format(time.RFC3339)
+	_ = cw.Write([]string{
+		"order_id", "project_id", "merchant_order_id", "fiat_currency", "fiat_amount",
+		"locked_rate", "chain", "asset", "receive_address", "expected_amount",
+		"paid_amount", "status", "created_at", "paid_at",
+	})
+
+	writeChunk := func(items []*domain.Order) {
+		for _, o := range items {
+			paidAt := ""
+			if o.PaidAt != nil {
+				paidAt = o.PaidAt.UTC().Format(time.RFC3339)
+			}
+			_ = cw.Write([]string{
+				httputil.SafeCSVCell(o.ID),
+				httputil.SafeCSVCell(o.ProjectID),
+				httputil.SafeCSVCell(o.MerchantOrderID),
+				httputil.SafeCSVCell(o.FiatCurrency),
+				o.FiatAmount.String(),
+				o.LockedRate.String(),
+				httputil.SafeCSVCell(o.Chain),
+				httputil.SafeCSVCell(o.Asset),
+				httputil.SafeCSVCell(o.ReceiveAddress),
+				o.ExpectedAmount.String(),
+				o.PaidAmount.String(),
+				string(o.Status),
+				o.CreatedAt.UTC().Format(time.RFC3339),
+				paidAt,
+			})
 		}
-		_ = cw.Write([]string{
-			httputil.SafeCSVCell(o.ID), httputil.SafeCSVCell(o.MerchantOrderID), httputil.SafeCSVCell(o.FiatCurrency),
-			o.FiatAmount.String(), httputil.SafeCSVCell(o.Chain), httputil.SafeCSVCell(o.Asset),
-			httputil.SafeCSVCell(o.ReceiveAddress), o.ExpectedAmount.String(), o.PaidAmount.String(),
-			string(o.Status), o.CreatedAt.UTC().Format(time.RFC3339), paidAt,
-		})
+		cw.Flush()
 	}
-	cw.Flush()
+
+	writeChunk(firstChunk)
+	for offset := len(firstChunk); len(firstChunk) == chunkSize && offset < maxRows; offset += len(firstChunk) {
+		f := baseFilter
+		f.Offset = offset
+		if remaining := maxRows - offset; remaining < f.Limit {
+			f.Limit = remaining
+		}
+		chunk, _, err := h.store.ListOrdersFiltered(r.Context(), "default", f)
+		if err != nil || len(chunk) == 0 {
+			break
+		}
+		writeChunk(chunk)
+		firstChunk = chunk
+	}
 }
 
 func (h *Handler) listWebhooks(w http.ResponseWriter, r *http.Request) {

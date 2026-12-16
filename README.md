@@ -53,10 +53,10 @@ Funds go **directly from the customer's wallet to your own wallet address**. Ope
 
 ## Documentation
 
-* **[REST API & Webhook Reference](./docs/API.md)** — HMAC-SHA256 signing, order endpoints, SSE events, Webhook verification & retry policy
+* **[REST API & Webhook Reference](./docs/API.md)** · **[OpenAPI 3.1 Spec](./docs/openapi.yaml)** — HMAC-SHA256 signing, order endpoints, SSE events, Webhook verification & retry policy
 * **[EasyPay Integration Guide](./docs/EASYPAY.md)** — Drop-in setup for Dujiaoka, V2Board, XBoard, etc.
 * **[Production Deployment & Ops](./docs/DEPLOYMENT.md)** — Pre-built Docker images, Caddy/Nginx HTTPS + SSE config, RPC rate-limit tips, SQLite WAL backup
-* **[Zero-Dependency SDK Examples](./examples/)** — [Node.js](./examples/nodejs/index.mjs) · [Python](./examples/python/client.py) · [Go](./examples/go/main.go) · [PHP](./examples/php/client.php)
+* **[Ecosystem Plugins & SDK Examples](./examples/)** — [WooCommerce Plugin](./examples/woocommerce-openpaygate/) · [Telegram Bot](./examples/telegram-bot/) · [Cloudflare Worker](./examples/cloudflare-worker/) · [Node.js](./examples/nodejs/index.mjs) · [Python](./examples/python/client.py) · [Go](./examples/go/main.go) · [PHP](./examples/php/client.php)
 * **[Security Policy](./SECURITY.md)** · **[Contributing Guide](./CONTRIBUTING.md)** · **[Changelog](./CHANGELOG.md)**
 
 ---
@@ -128,17 +128,17 @@ flowchart TB
             SPA["Embedded Vite React SPA (embed.FS)"]
         end
 
-        subgraph Core["Domain & Services (Unidirectional -> internal/domain)"]
-            OrderSvc["Order Service & Random Fingerprint (internal/order)"]
-            RateSvc["Multi-Source Rate Provider (internal/rate)"]
-            SettleSvc["Settlement Engine: Match / Orphan / Reorg / Grace (internal/settlement)"]
+        subgraph Core["Domain & Services (Unidirectional -> pkg/domain)"]
+            OrderSvc["Order Service & Random Fingerprint (pkg/order)"]
+            RateSvc["Multi-Source Rate Provider (pkg/rate)"]
+            SettleSvc["Settlement Engine: Match / Orphan / Reorg / Grace (pkg/settlement)"]
             Security["Security: AES-GCM / HMAC / Anti-DNS-Rebinding SSRF"]
             ChainReg["Chain Registry: Contracts / Decimals / Address Norm"]
         end
 
         subgraph Workers["Background Workers (Graceful Shutdown)"]
-            ScanMgr["Multi-Chain Scanner Manager (internal/scanner)"]
-            RPCPool["Multi-Node RPC Circuit Breaker (EVM Chunked / Tron)"]
+            ScanMgr["Multi-Chain Scanner Manager (pkg/scanner)"]
+            RPCPool["Multi-Node RPC Circuit Breaker (EVM Chunked / Tron / Solana)"]
             WHWorker["Outbox Webhook Dispatcher (Exponential Backoff)"]
         end
     end
@@ -206,17 +206,17 @@ cp .env.example .env
 
 ## Supported Chains & Default Confirmations
 
-OpenPayGate natively supports **7 blockchains (12 stablecoin contracts)** out of the box. Confirmations and reorg lookback windows are defined in [internal/chain/registry.go](./internal/chain/registry.go):
+OpenPayGate natively supports **7 blockchains (12 stablecoin contracts)** out of the box. Confirmations and reorg lookback windows are defined in [pkg/chain/registry.go](./pkg/chain/registry.go):
 
 | Chain | Standard | Supported Stablecoins | Default Confirmations | Reorg Lookback |
 | :--- | :--- | :--- | :---: | :---: |
 | **Tron** | TRC-20 | `USDT` | 19 blocks | 20 blocks |
 | **Solana** | SPL | `USDC`, `USDT` | 32 blocks (finalized) | 64 blocks |
 | **BNB Smart Chain** | BEP-20 (`56`) | `USDT`, `USDC` | 15 blocks | 20 blocks |
-| **Base** | ERC-20 (`8453`) | `USDC` | 20 blocks | 25 blocks |
-| **Ethereum** | ERC-20 (`1`) | `USDT`, `USDC` | 20 blocks | 25 blocks |
-| **Polygon PoS** | ERC-20 (`137`) | `USDC`, `USDT0` (`USDT`) | 64 blocks | 128 blocks |
-| **Arbitrum One** | ERC-20 (`42161`) | `USDC`, `USDT0` (`USDT`) | 20 blocks | 25 blocks |
+| **Base** | ERC-20 (`8453`) | `USDC` | 20 blocks | 30 blocks |
+| **Ethereum** | ERC-20 (`1`) | `USDT`, `USDC` | 12 blocks | 12 blocks |
+| **Polygon PoS** | ERC-20 (`137`) | `USDC`, `USDT0` (`USDT`) | 20 blocks | 64 blocks |
+| **Arbitrum One** | ERC-20 (`42161`) | `USDC`, `USDT0` (`USDT`) | 12 blocks | 20 blocks |
 
 ---
 
@@ -231,9 +231,9 @@ OpenPayGate natively supports **7 blockchains (12 stablecoin contracts)** out of
 
 ## Roadmap
 
-* **`v0.1.x` (Current)**: 7 chains / 12 stablecoins, pure-Go single binary + SQLite WAL, Reorg guard, Orphan Ledger, EasyPay compatibility, Foundry Anvil sandbox.
-* **`v0.2` (Planned)**: PostgreSQL 16+ & Redis storage backend for horizontal scaling / SaaS multi-tenant mode, OpenAPI 3.1 (`openapi.yaml`) specification, Prometheus metrics endpoint.
-* **`v0.3` (Planned)**: Official WooCommerce & WHMCS plugins, multi-currency invoice reporting, additional L2 / stablecoin networks.
+* **`v0.1.x` (Current)**: 7 chains / 12 stablecoins, pure-Go single binary + SQLite WAL, Reorg guard, Orphan Ledger, CSV reconciliation export, Prometheus `/metrics`, OpenAPI 3.1 spec, EasyPay compatibility, WooCommerce plugin & Telegram Bot template, Foundry Anvil sandbox.
+* **`v0.2` (Planned)**: PostgreSQL 16+ & Redis storage backend for horizontal scaling, xPub HD address derivation.
+* **`v0.3` (Planned)**: WHMCS plugin, multi-currency invoice reporting, additional L2 / stablecoin networks.
 
 ---
 

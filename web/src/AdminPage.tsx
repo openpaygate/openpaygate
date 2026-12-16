@@ -1,13 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdminBootSkeleton,
   CollapsibleSection,
   ConfirmDialog,
   DashboardSkeleton,
-  EmptyState,
   Modal,
-  StatusBadge,
   ToastItem,
   ToastMessage,
   formatDurationHuman,
@@ -17,12 +14,8 @@ import { copyToClipboard, safeHttpUrl } from './lib/utils';
 import { CommandItem, CommandPalette, ShortcutsModal } from './components/CommandPalette';
 import { OrderDrawer, WebhookDrawer } from './components/OrderDrawer';
 import {
-  ChainDot,
   IconAlert,
   IconCheck,
-  IconChevronDown,
-  IconChevronRight,
-  IconClose,
   IconCommand,
   IconCopy,
   IconDownload,
@@ -37,298 +30,23 @@ import {
   IconRefresh,
   IconSearch,
   IconShield,
-  IconSparkles,
   IconSun,
   IconWallet,
   IconWebhook,
 } from './icons';
-
-type Lang = 'zh' | 'en';
-
-type ScannerHealth = {
-  chain: string;
-  status: string;
-  latest_block: number;
-  scanned_block: number;
-  lag_blocks: number;
-  last_error?: string;
-};
-
-type CatalogToken = {
-  symbol: string;
-  contract_address: string;
-  decimals: number;
-  explorer_token_url?: string;
-};
-
-type CatalogChain = {
-  id: string;
-  name: string;
-  family: string;
-  token_standard: string;
-  evm_chain_id?: number;
-  required_confirmations: number;
-  scanner_active: boolean;
-  tokens: CatalogToken[];
-};
-
-type ChainConfigToken = {
-  id: string;
-  chain_id: string;
-  symbol: string;
-  aliases: string[];
-  contract_address: string;
-  decimals: number;
-  is_enabled: boolean;
-  sort_order: number;
-  explorer_token_url?: string;
-};
-
-type ChainConfigItem = {
-  chain_id: string;
-  name: string;
-  family: string;
-  token_standard: string;
-  evm_chain_id?: number;
-  explorer_tx_base_url: string;
-  explorer_token_base_url: string;
-  rpc_urls: string[];
-  has_api_key: boolean;
-  required_confirmations: number;
-  reorg_lookback_blocks: number;
-  max_scan_block_range: number;
-  is_enabled: boolean;
-  scanner_active: boolean;
-  sort_order: number;
-  tokens: ChainConfigToken[];
-};
-
-type NavPage = 'overview' | 'projects' | 'wallets' | 'chains' | 'orders' | 'orphans' | 'webhooks' | 'settings' | 'security';
-type ModalKind =
-  | null
-  | 'create_project'
-  | 'edit_project'
-  | 'add_wallet'
-  | 'create_test_order'
-  | 'show_secrets'
-  | 'edit_chain'
-  | 'add_chain'
-  | 'add_token';
-
-const I18N = {
-  zh: {
-    setupTitle: '初始化管理员账号',
-    loginTitle: '登录支付控制台',
-    setupDesc: '首次启动网关，请设置管理员账号与至少 10 位的强密码。',
-    loginDesc: '100% 非托管多链稳定币支付网关 · 资金直达自有钱包',
-    username: '管理员用户名',
-    password: '密码',
-    totpCode: '2FA 动态验证码 (6 位)',
-    totpPlaceholder: '输入 Authenticator 中的 6 位验证码',
-    passSetupPlaceholder: '请设置至少 10 位强密码',
-    passLoginPlaceholder: '输入管理员密码',
-    setupBtn: '完成初始化并登录',
-    loginBtn: '登录控制台',
-    loginFailed: '登录失败，请检查账号和密码',
-    secWorkspace: '工作台',
-    secPayments: '收款管理',
-    secOps: '风控与安全',
-    navOverview: '概览总览',
-    navOrders: '收款订单',
-    navProjects: '商户项目',
-    navWallets: '观察钱包',
-    navChains: '链与稳定币',
-    navOrphans: '孤儿补单',
-    navWebhooks: '回调日志',
-    navSettings: '运营设置',
-    navSecurity: '安全与 2FA',
-    dark: '深色',
-    light: '浅色',
-    logout: '退出',
-    refresh: '刷新',
-    syncing: '同步中',
-    exportCsv: '导出 CSV',
-    ctaTestCheckout: '创建测试收银台',
-    ctaNewProject: '新建项目',
-    ctaAddWallet: '绑定收款钱包',
-    ctaTestOrder: '创建测试订单',
-    titleOverview: '概览总览',
-    titleProjects: '商户项目与密钥',
-    titleWallets: '非托管观察钱包',
-    titleChains: '公链与稳定币运营配置',
-    titleOrders: '收款订单',
-    titleOrphans: '孤儿入账与手动补单',
-    titleWebhooks: 'Webhook / 易支付回调日志',
-    titleSettings: '全局运营设置（汇率 / 告警）',
-    titleSecurity: '管理员安全设置 (密码 / 2FA)',
-    kpiVolume: '已确认收款总额 (当前页)',
-    kpiVolumeSub: '0% 平台抽成 · 100% 直达钱包',
-    kpiOrders: '总订单数',
-    kpiOrdersSub: '支持多链自动确认与 Reorg 防护',
-    kpiWallets: '在线观察钱包',
-    kpiWalletsSub: '覆盖 {n} 个商户项目',
-    kpiOrphans: '待核销孤儿入账',
-    kpiOrphansSub: '金额偏差自动留痕，一键补单',
-    scannerTitle: '链上扫块与 RPC 节点监控',
-    scannerSub: '实时追踪各公链最新区块、扫描游标与延迟',
-    scannerCount: '{n} 条链已接入',
-    scannerEmpty: '尚未在环境变量或链配置中启用公链 RPC 节点（TRON / SOLANA / BSC / BASE 等）。',
-    recentOrders: '最近订单动态',
-    recentOrdersSub: '快速预览最新 8 笔收款订单',
-    viewAll: '查看全部 →',
-    searchPlaceholder: '搜索 Order ID / 商户单号 / 收款地址...',
-    allStatus: '全部状态',
-    searchBtn: '查询',
-    prevPage: '上一页',
-    nextPage: '下一页',
-    cancel: '取消',
-    confirm: '确认',
-    close: '关闭',
-    save: '保存',
-    edit: '编辑',
-    rotateSecrets: '轮换密钥',
-    markPaid: '人工确认已付',
-    cancelOrder: '取消订单',
-    openCheckout: '收银台',
-    awaitSelect: '待买家选择',
-    enabled: '已开启',
-    disabled: '关闭',
-    active: '启用',
-    inactive: '停用',
-    delete: '删除',
-    resend: '重新投递',
-    bind: '补单',
-    secChangePassTitle: '修改管理员密码',
-    secChangePassSub: '建议使用 12 位以上高强度密码；若遗忘密码可通过 CLI `openpaygate reset-password` 重置。',
-    curPassword: '当前密码',
-    newPassword: '新密码（至少 10 位）',
-    updatePassBtn: '更新密码',
-    secTotpTitle: '双重身份验证 (TOTP 2FA)',
-    secTotpSub: '使用 Google Authenticator / 1Password / Authy 扫描二维码，大幅提升后台安全性。',
-    totpEnabledBadge: '已启用 2FA',
-    totpDisabledBadge: '未启用',
-    setupTotpBtn: '生成 2FA 二维码',
-    verifyEnableTotp: '验证并启用 2FA',
-    disableTotpBtn: '关闭 2FA',
-    editProjTitle: '编辑项目参数',
-    orderTTL: '订单有效期（秒，60–86400）',
-    gracePeriod: '超时宽限期（秒，0–86400）',
-  },
-  en: {
-    setupTitle: 'Initialize Admin Account',
-    loginTitle: 'Sign In to Console',
-    setupDesc: 'First-time setup: create an admin account with a strong password (>= 10 characters).',
-    loginDesc: '100% Non-Custodial Multi-Chain Stablecoin Gateway · Direct to Your Wallet',
-    username: 'Admin Username',
-    password: 'Password',
-    totpCode: '2FA Code (6 digits)',
-    totpPlaceholder: 'Enter 6-digit code from Authenticator',
-    passSetupPlaceholder: 'Strong password (>= 10 chars)',
-    passLoginPlaceholder: 'Enter admin password',
-    setupBtn: 'Complete Setup & Sign In',
-    loginBtn: 'Sign In',
-    loginFailed: 'Sign in failed. Please check credentials.',
-    secWorkspace: 'Workspace',
-    secPayments: 'Payments',
-    secOps: 'Ops & Security',
-    navOverview: 'Overview',
-    navOrders: 'Orders',
-    navProjects: 'Projects',
-    navWallets: 'Wallets',
-    navChains: 'Chains & Tokens',
-    navOrphans: 'Orphans',
-    navWebhooks: 'Webhooks',
-    navSettings: 'Settings',
-    navSecurity: 'Security & 2FA',
-    dark: 'Dark',
-    light: 'Light',
-    logout: 'Sign Out',
-    refresh: 'Refresh',
-    syncing: 'Syncing',
-    exportCsv: 'Export CSV',
-    ctaTestCheckout: 'Test Checkout',
-    ctaNewProject: 'New Project',
-    ctaAddWallet: 'Add Wallet',
-    ctaTestOrder: 'Create Test Order',
-    titleOverview: 'Overview',
-    titleProjects: 'Projects & Secrets',
-    titleWallets: 'Watch-Only Wallets',
-    titleChains: 'Chains & Stablecoins Config',
-    titleOrders: 'Payment Orders',
-    titleOrphans: 'Orphan Transfers & Manual Bind',
-    titleWebhooks: 'Webhook / EasyPay Deliveries',
-    titleSettings: 'System Settings (FX Rates / Alerts)',
-    titleSecurity: 'Admin Security (Password / 2FA)',
-    kpiVolume: 'Confirmed Volume (Page)',
-    kpiVolumeSub: '0% fee · 100% direct to wallet',
-    kpiOrders: 'Total Orders',
-    kpiOrdersSub: 'Multi-chain confirmations + Reorg guard',
-    kpiWallets: 'Active Wallets',
-    kpiWalletsSub: 'Across {n} merchant projects',
-    kpiOrphans: 'Unmatched Orphans',
-    kpiOrphansSub: 'Amount mismatches captured for 1-click bind',
-    scannerTitle: 'Chain Scanners & RPC Health',
-    scannerSub: 'Real-time latest block, scan cursor, and block lag',
-    scannerCount: '{n} chains active',
-    scannerEmpty: 'No chain RPC URLs configured yet (TRON / SOLANA / BSC / BASE, etc.).',
-    recentOrders: 'Recent Orders',
-    recentOrdersSub: 'Latest 8 payment orders',
-    viewAll: 'View All →',
-    searchPlaceholder: 'Search Order ID / Merchant Order ID / Address...',
-    allStatus: 'All Statuses',
-    searchBtn: 'Search',
-    prevPage: 'Prev',
-    nextPage: 'Next',
-    cancel: 'Cancel',
-    confirm: 'Confirm',
-    close: 'Close',
-    save: 'Save',
-    edit: 'Edit',
-    rotateSecrets: 'Rotate Secrets',
-    markPaid: 'Mark Paid',
-    cancelOrder: 'Cancel',
-    openCheckout: 'Checkout',
-    awaitSelect: 'Awaiting selection',
-    enabled: 'Enabled',
-    disabled: 'Off',
-    active: 'Active',
-    inactive: 'Disabled',
-    delete: 'Delete',
-    resend: 'Resend',
-    bind: 'Bind',
-    secChangePassTitle: 'Change Admin Password',
-    secChangePassSub: 'Use a strong password (>= 10 chars). If locked out, run CLI `openpaygate reset-password`.',
-    curPassword: 'Current Password',
-    newPassword: 'New Password (>= 10 chars)',
-    updatePassBtn: 'Update Password',
-    secTotpTitle: 'Two-Factor Authentication (TOTP 2FA)',
-    secTotpSub: 'Scan QR with Google Authenticator / 1Password / Authy to protect your admin console.',
-    totpEnabledBadge: '2FA Enabled',
-    totpDisabledBadge: 'Not Enabled',
-    setupTotpBtn: 'Setup 2FA QR Code',
-    verifyEnableTotp: 'Verify & Enable 2FA',
-    disableTotpBtn: 'Disable 2FA',
-    editProjTitle: 'Edit Project Settings',
-    orderTTL: 'Order TTL (seconds, 60–86400)',
-    gracePeriod: 'Grace Period (seconds, 0–86400)',
-  },
-};
-
-const VALID_PAGES: NavPage[] = ['overview', 'projects', 'wallets', 'chains', 'orders', 'orphans', 'webhooks', 'settings', 'security'];
-
-function readPageFromURL(): NavPage {
-  const tab = new URLSearchParams(window.location.search).get('tab');
-  return tab && VALID_PAGES.includes(tab as NavPage) ? (tab as NavPage) : 'overview';
-}
-
-function detectAddressFamily(raw: string): { family: 'evm' | 'tron' | 'solana' | null; valid: boolean } {
-  const v = raw.trim();
-  if (!v) return { family: null, valid: true };
-  if (/^0x[0-9a-fA-F]{40}$/.test(v)) return { family: 'evm', valid: true };
-  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) return { family: 'tron', valid: true };
-  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) && !v.startsWith('0x')) return { family: 'solana', valid: true };
-  return { family: null, valid: false };
-}
+import { AdminAuthView } from './admin/AdminAuthView';
+import { buildOrdersExportURL, detectAddressFamily, readPageFromURL } from './admin/helpers';
+import { ADMIN_I18N as I18N } from './admin/i18n';
+import type { CatalogChain, ChainConfigItem, ChainConfigToken, Lang, ModalKind, NavPage, ScannerHealth } from './admin/types';
+import { ChainsTab } from './admin/tabs/ChainsTab';
+import { OrdersTab } from './admin/tabs/OrdersTab';
+import { OrphansTab } from './admin/tabs/OrphansTab';
+import { OverviewTab } from './admin/tabs/OverviewTab';
+import { ProjectsTab } from './admin/tabs/ProjectsTab';
+import { SecurityTab } from './admin/tabs/SecurityTab';
+import { SettingsTab } from './admin/tabs/SettingsTab';
+import { WalletsTab } from './admin/tabs/WalletsTab';
+import { WebhooksTab } from './admin/tabs/WebhooksTab';
 
 export default function AdminPage({
   theme,
@@ -371,6 +89,7 @@ export default function AdminPage({
     if (next !== 'orders') {
       url.searchParams.delete('q');
       url.searchParams.delete('status');
+      url.searchParams.delete('project_id');
     }
     window.history.pushState({ tab: next }, '', url.toString());
   };
@@ -398,12 +117,14 @@ export default function AdminPage({
       const sp = new URLSearchParams(window.location.search);
       const q = sp.get('q') || '';
       const st = sp.get('status') || 'all';
+      const projId = sp.get('project_id') || '';
       setPageState(nextPage);
       setOrderQuery(q);
       setOrderStatus(st);
+      setOrderProjectId(projId);
       if (!sp.get('order_id')) setInspectedOrder(null);
       if (nextPage === 'orders') {
-        void fetchOrders(q, st, 0);
+        void fetchOrders(q, st, 0, projId);
       }
     };
     window.addEventListener('popstate', onPop);
@@ -451,6 +172,7 @@ export default function AdminPage({
   const [ordersTotal, setOrdersTotal] = useState(0);
   const [orderQuery, setOrderQuery] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
   const [orderStatus, setOrderStatus] = useState(() => new URLSearchParams(window.location.search).get('status') || 'all');
+  const [orderProjectId, setOrderProjectId] = useState(() => new URLSearchParams(window.location.search).get('project_id') || '');
   const [orderOffset, setOrderOffset] = useState(0);
   const orderLimit = 20;
 
@@ -627,13 +349,14 @@ export default function AdminPage({
     setTimeout(() => setCopiedKey(''), 1500);
   };
 
-  const fetchOrders = async (q = orderQuery, st = orderStatus, off = orderOffset) => {
+  const fetchOrders = async (q = orderQuery, st = orderStatus, off = orderOffset, projId = orderProjectId) => {
     const params = new URLSearchParams({
       limit: String(orderLimit),
       offset: String(off),
     });
     if (st && st !== 'all') params.set('status', st);
     if (q.trim()) params.set('q', q.trim());
+    if (projId) params.set('project_id', projId);
     // Keep order filters reflected in URL for spatial continuity without polluting history stack.
     if (window.location.search.includes('tab=orders')) {
       const url = new URL(window.location.href);
@@ -641,6 +364,8 @@ export default function AdminPage({
       else url.searchParams.delete('q');
       if (st && st !== 'all') url.searchParams.set('status', st);
       else url.searchParams.delete('status');
+      if (projId) url.searchParams.set('project_id', projId);
+      else url.searchParams.delete('project_id');
       window.history.replaceState(null, '', url.toString());
     }
     const ordRes = await safeFetchJSON(`/admin/api/orders?${params.toString()}`);
@@ -1605,97 +1330,26 @@ export default function AdminPage({
   }
 
   if (!authed) {
-    const needSetup = initialized === false;
     return (
-      <div className="auth-page">
-        <div className="auth-card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 22 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--primary)' }}>
-              <IconLogo size={26} />
-              <span style={{ fontSize: 17, fontWeight: 700, color: 'var(--text)', letterSpacing: '-0.02em' }}>
-                OpenPayGate
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button className="btn btn-ghost btn-sm" onClick={toggleLang}>
-                {lang === 'zh' ? 'EN' : '中文'}
-              </button>
-              <button className="btn btn-ghost btn-sm" onClick={onToggleTheme} aria-label="Toggle theme">
-                {theme === 'light' ? <IconMoon size={15} /> : <IconSun size={15} />}
-              </button>
-            </div>
-          </div>
-
-          <h2 style={{ margin: '0 0 6px', fontSize: 19, fontWeight: 700 }}>
-            {needSetup ? t.setupTitle : t.loginTitle}
-          </h2>
-          <p style={{ margin: '0 0 22px', fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>
-            {needSetup ? t.setupDesc : t.loginDesc}
-          </p>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="field">
-              <label>{t.username}</label>
-              <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="admin" />
-            </div>
-            <div className="field">
-              <label>{t.password}</label>
-              <input
-                className="input"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && doAuth(needSetup ? '/admin/api/setup' : '/admin/api/login')}
-                placeholder={needSetup ? t.passSetupPlaceholder : t.passLoginPlaceholder}
-              />
-            </div>
-
-            {!needSetup && totpRequired && (
-              <div className="field">
-                <label>{t.totpCode}</label>
-                <input
-                  className="input mono"
-                  value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && doAuth('/admin/api/login')}
-                  placeholder={t.totpPlaceholder}
-                  autoFocus
-                />
-              </div>
-            )}
-
-            {authErr && (
-              <div className="callout callout-danger">
-                <IconAlert size={15} />
-                <span>{authErr}</span>
-              </div>
-            )}
-
-            <button
-              className="btn btn-primary btn-lg"
-              style={{ width: '100%', marginTop: 4 }}
-              onClick={() => doAuth(needSetup ? '/admin/api/setup' : '/admin/api/login')}
-            >
-              {needSetup ? t.setupBtn : t.loginBtn}
-            </button>
-
-            {demoMode && (
-              <button
-                className="btn btn-ghost btn-lg"
-                style={{ width: '100%', borderColor: 'var(--primary)', color: 'var(--primary)' }}
-                onClick={doDemoLogin}
-              >
-                {lang === 'zh' ? '🛡️ 一键免密进入只读演示后台' : '🛡️ One-Click Read-Only Demo Login'}
-              </button>
-            )}
-          </div>
-
-          <div style={{ marginTop: 22, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 12, color: 'var(--muted)' }}>
-            <IconShield size={13} />
-            <span>Zero Private Keys · Non-Custodial</span>
-          </div>
-        </div>
-      </div>
+      <AdminAuthView
+        needSetup={initialized === false}
+        demoMode={demoMode}
+        lang={lang}
+        theme={theme}
+        t={t}
+        username={username}
+        setUsername={setUsername}
+        password={password}
+        setPassword={setPassword}
+        totpRequired={totpRequired}
+        totpCode={totpCode}
+        setTotpCode={setTotpCode}
+        authErr={authErr}
+        onToggleLang={toggleLang}
+        onToggleTheme={onToggleTheme}
+        onSubmit={doAuth}
+        onDemoLogin={doDemoLogin}
+      />
     );
   }
 
@@ -1792,7 +1446,15 @@ export default function AdminPage({
               <span className="kbd"><IconCommand size={10} />K</span>
             </button>
             {page === 'orders' && (
-              <a href="/admin/api/orders/export.csv" className="btn btn-secondary" style={{ textDecoration: 'none' }}>
+              <a
+                href={buildOrdersExportURL({
+                  projectId: orderProjectId,
+                  status: orderStatus !== 'all' ? orderStatus : '',
+                  query: orderQuery.trim(),
+                })}
+                className="btn btn-secondary"
+                style={{ textDecoration: 'none' }}
+              >
                 <IconDownload size={14} /> {t.exportCsv}
               </a>
             )}
@@ -1823,1190 +1485,200 @@ export default function AdminPage({
               </span>
             </div>
           )}
-          {/* OVERVIEW PAGE */}
           {!dashboardLoaded && <DashboardSkeleton />}
           {dashboardLoaded && page === 'overview' && (
-            <>
-              {/* Intent-Driven Onboarding Checklist */}
-              {showOnboarding && (
-                <div className="onboarding-card">
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ color: 'var(--primary)', display: 'inline-flex' }}><IconSparkles size={16} /></span>
-                      <div>
-                        <div style={{ fontSize: 14.5, fontWeight: 600 }}>
-                          {lang === 'zh' ? '快速启动向导 · 4 步完成首笔稳定币收款' : 'Quick Start · 4 Steps to Accept Stablecoins'}
-                        </div>
-                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                          {lang === 'zh'
-                            ? `已完成 ${onboardingDoneCount} / ${onboardingSteps.length} 步，点击任意卡片直接配置`
-                            : `${onboardingDoneCount} of ${onboardingSteps.length} completed — click any step to configure`}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => {
-                        setOnboardingDismissed(true);
-                        localStorage.setItem('opg_onboarding_dismissed', '1');
-                      }}
-                    >
-                      {lang === 'zh' ? '暂不显示' : 'Dismiss'}
-                    </button>
-                  </div>
-                  <div className="onboarding-steps">
-                    {onboardingSteps.map((step) => (
-                      <button
-                        key={step.id}
-                        type="button"
-                        className={`onboarding-step ${step.done ? 'done' : ''}`}
-                        onClick={step.onClick}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
-                          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>{step.title}</span>
-                          {step.done && (
-                            <span style={{ color: 'var(--success)', display: 'inline-flex', flexShrink: 0 }}>
-                              <IconCheck size={14} />
-                            </span>
-                          )}
-                        </div>
-                        <span style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>{step.desc}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Actionable Health Strip (only shown when attention is needed) */}
-              {(orphans.length > 0 || degradedScanners.length > 0 || failedWebhooksCount > 0) && (
-                <div className="health-strip">
-                  {orphans.length > 0 && (
-                    <button type="button" className="health-chip health-chip-warn" onClick={() => setPage('orphans')}>
-                      <IconAlert size={14} />
-                      <span>
-                        {lang === 'zh' ? `${orphans.length} 笔孤儿入账待补单 → 去核销` : `${orphans.length} unmatched orphan(s) → Reconcile`}
-                      </span>
-                    </button>
-                  )}
-                  {degradedScanners.map((s) => (
-                    <button
-                      key={s.chain}
-                      type="button"
-                      className="health-chip health-chip-danger"
-                      onClick={() => {
-                        const cfg = chainConfigs.find((c) => c.chain_id === s.chain);
-                        if (cfg) openEditChain(cfg);
-                        else setPage('chains');
-                      }}
-                    >
-                      <IconAlert size={14} />
-                      <span>
-                        {lang === 'zh'
-                          ? `${s.chain.toUpperCase()} 扫块异常/延迟 ${s.lag_blocks} 块 → 检查 RPC`
-                          : `${s.chain.toUpperCase()} scanner degraded (lag ${s.lag_blocks}) → Check RPC`}
-                      </span>
-                    </button>
-                  ))}
-                  {failedWebhooksCount > 0 && (
-                    <button type="button" className="health-chip health-chip-danger" onClick={() => setPage('webhooks')}>
-                      <IconWebhook size={14} />
-                      <span>
-                        {lang === 'zh' ? `${failedWebhooksCount} 条回调投递失败 → 查看重发` : `${failedWebhooksCount} failed webhook(s) → Inspect`}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="kpi-grid">
-                <div className="kpi-card clickable" onClick={() => setPage('orders')} title={lang === 'zh' ? '点击查看全部订单' : 'View all orders'}>
-                  <div className="kpi-label">{t.kpiVolume}</div>
-                  <div className="kpi-value mono">${kpis.paidVolume.toFixed(2)}</div>
-                  <div className="kpi-sub">{t.kpiVolumeSub}</div>
-                </div>
-                <div className="kpi-card clickable" onClick={() => setPage('orders')}>
-                  <div className="kpi-label">{t.kpiOrders}</div>
-                  <div className="kpi-value mono">{ordersTotal}</div>
-                  <div className="kpi-sub">{t.kpiOrdersSub}</div>
-                </div>
-                <div className="kpi-card clickable" onClick={() => setPage('wallets')}>
-                  <div className="kpi-label">{t.kpiWallets}</div>
-                  <div className="kpi-value mono">{kpis.enabledWallets} <span style={{ fontSize: 15, color: 'var(--muted)', fontWeight: 500 }}>/ {wallets.length}</span></div>
-                  <div className="kpi-sub">{t.kpiWalletsSub.replace('{n}', String(projects.length))}</div>
-                </div>
-                <div className="kpi-card clickable" onClick={() => setPage('orphans')}>
-                  <div className="kpi-label">{t.kpiOrphans}</div>
-                  <div className="kpi-value mono" style={{ color: orphans.length > 0 ? 'var(--warn)' : undefined }}>
-                    {orphans.length}
-                  </div>
-                  <div className="kpi-sub">{t.kpiOrphansSub}</div>
-                </div>
-              </div>
-
-              {/* Scanner Health */}
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h3 className="panel-title">{t.scannerTitle}</h3>
-                    <div className="panel-subtitle">{t.scannerSub}</div>
-                  </div>
-                  <span className="badge badge-neutral">{t.scannerCount.replace('{n}', String(scanners.length))}</span>
-                </div>
-                {scanners.length > 0 ? (
-                  <div className="scanner-grid">
-                    {scanners.map((s) => {
-                      const cfg = chainConfigs.find((c) => c.chain_id === s.chain);
-                      return (
-                        <div
-                          className={`scanner-item ${cfg ? 'clickable' : ''}`}
-                          key={s.chain}
-                          onClick={() => cfg && openEditChain(cfg)}
-                          title={cfg ? (lang === 'zh' ? '点击就地配置 RPC 参数' : 'Click to configure RPC') : undefined}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5 }}>
-                              <ChainDot chain={s.chain} />
-                              <span>{s.chain.toUpperCase()}</span>
-                            </div>
-                            <StatusBadge status={s.status} lang={lang} />
-                          </div>
-                          <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                            Cursor: {s.scanned_block} / Latest: {s.latest_block}
-                          </div>
-                          <div className="mono" style={{ fontSize: 11.5, color: s.lag_blocks > scannerLagLimit(s.chain) ? 'var(--warn)' : 'var(--muted)', marginTop: 3 }}>
-                            Lag: {s.lag_blocks} blocks
-                          </div>
-                          {s.last_error && (
-                            <div style={{ fontSize: 11.5, color: 'var(--danger)', marginTop: 6, wordBreak: 'break-word' }}>
-                              {s.last_error}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <EmptyState
-                    icon={<IconShield size={20} />}
-                    title={lang === 'zh' ? '尚未启用任何公链扫块器' : 'No Active Chain Scanners'}
-                    description={t.scannerEmpty}
-                    action={{ label: lang === 'zh' ? '前往配置公链 RPC' : 'Configure Chain RPCs', onClick: () => setPage('chains') }}
-                  />
-                )}
-              </div>
-
-              {/* Recent Orders */}
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h3 className="panel-title">{t.recentOrders}</h3>
-                    <div className="panel-subtitle">{t.recentOrdersSub}</div>
-                  </div>
-                  <button className="btn btn-ghost btn-sm" onClick={() => setPage('orders')}>{t.viewAll}</button>
-                </div>
-                <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr><th>Order ID</th><th>Merchant Order</th><th>Chain / Asset</th><th>Expected</th><th>Status</th><th>Checkout</th></tr>
-                    </thead>
-                    <tbody>
-                      {orders.slice(0, 8).map((o) => (
-                        <tr key={o.ID} className="row-clickable" onClick={() => openOrderDrawer(o)}>
-                          <td className="mono" style={{ fontSize: 12 }}>{o.ID}</td>
-                          <td style={{ fontWeight: 500 }}>{o.MerchantOrderID}</td>
-                          <td>
-                            {o.Chain ? (
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                                <ChainDot chain={o.Chain} /> {o.Chain.toUpperCase()} / {o.Asset}
-                              </span>
-                            ) : <span style={{ color: 'var(--muted)' }}>{t.awaitSelect}</span>}
-                          </td>
-                          <td className="mono" style={{ fontWeight: 600 }}>{o.ExpectedAmount || '-'}</td>
-                          <td><StatusBadge status={o.Status} lang={lang} /></td>
-                          <td onClick={(e) => e.stopPropagation()}>
-                            <a href={`/checkout/${o.CheckoutToken}`} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12.5 }}>
-                              {t.openCheckout} <IconExternal size={12} />
-                            </a>
-                          </td>
-                        </tr>
-                      ))}
-                      {orders.length === 0 && (
-                        <tr>
-                          <td colSpan={6}>
-                            <EmptyState
-                              icon={<IconReceipt size={20} />}
-                              title={lang === 'zh' ? '暂无收款订单' : 'No Orders Yet'}
-                              description={lang === 'zh' ? '创建一笔测试订单，即可立即体验非托管多链收银台。' : 'Create a test order to preview the non-custodial checkout flow.'}
-                              action={!demoMode ? { label: t.ctaTestOrder, onClick: () => { setTestCheckoutURL(''); setModal('create_test_order'); } } : undefined}
-                            />
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
+            <OverviewTab
+              lang={lang}
+              t={t}
+              demoMode={demoMode}
+              showOnboarding={showOnboarding}
+              onboardingSteps={onboardingSteps}
+              onboardingDoneCount={onboardingDoneCount}
+              onDismissOnboarding={() => {
+                setOnboardingDismissed(true);
+                localStorage.setItem('opg_onboarding_dismissed', '1');
+              }}
+              orphans={orphans}
+              degradedScanners={degradedScanners}
+              failedWebhooksCount={failedWebhooksCount}
+              chainConfigs={chainConfigs}
+              scanners={scanners}
+              scannerLagLimit={scannerLagLimit}
+              kpis={kpis}
+              ordersTotal={ordersTotal}
+              wallets={wallets}
+              projects={projects}
+              orders={orders}
+              setPage={setPage}
+              openEditChain={openEditChain}
+              openOrderDrawer={openOrderDrawer}
+              onOpenTestOrder={() => {
+                setTestCheckoutURL('');
+                setModal('create_test_order');
+              }}
+            />
           )}
-
-          {/* PROJECTS PAGE */}
           {dashboardLoaded && page === 'projects' && (
-            <div className="panel">
-              <div className="panel-header">
-                <div>
-                  <h3 className="panel-title">{t.titleProjects}</h3>
-                  <div className="panel-subtitle">API Key · HMAC Webhook · EasyPay · Order TTL / Grace Period</div>
-                </div>
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr><th>Name</th><th>API Key (PID)</th><th>Webhook URL</th><th>TTL / Grace</th><th>EasyPay</th><th>Actions</th></tr>
-                  </thead>
-                  <tbody>
-                    {projects.map((p) => (
-                      <tr key={p.ID}>
-                        <td style={{ fontWeight: 600 }}>{p.Name}</td>
-                        <td>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                            <span className="mono" style={{ fontSize: 12 }}>{p.APIKey}</span>
-                            <button className="btn btn-ghost btn-sm" style={{ padding: '0 6px' }} onClick={() => copyVal(p.ID, p.APIKey)}>
-                              {copiedKey === p.ID ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                            </button>
-                          </div>
-                        </td>
-                        <td className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {p.WebhookURL || '-'}
-                        </td>
-                        <td style={{ fontSize: 12 }} title={`${p.OrderTTLSeconds || 1800}s / ${p.GracePeriodSeconds ?? 1800}s`}>
-                          <span className="mono">{formatDurationHuman(p.OrderTTLSeconds || 1800, lang)}</span>
-                          <span style={{ color: 'var(--muted)' }}> / {formatDurationHuman(p.GracePeriodSeconds ?? 1800, lang)}</span>
-                        </td>
-                        <td>
-                          <span className={p.EasyPayEnabled ? 'badge badge-success' : 'badge badge-neutral'}>
-                            {p.EasyPayEnabled ? t.enabled : t.disabled}
-                          </span>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                            <button className="btn btn-secondary btn-sm" disabled={demoMode} onClick={() => openEditProject(p)}>{t.edit}</button>
-                            <button className="btn btn-secondary btn-sm" disabled={demoMode || pendingIds.has(`ep-${p.ID}`)} onClick={() => toggleProjectEasyPay(p)}>
-                              EasyPay {p.EasyPayEnabled ? 'OFF' : 'ON'}
-                            </button>
-                            <button className="btn btn-danger btn-sm" disabled={demoMode} onClick={() => rotateProjectSecrets(p)}>
-                              {t.rotateSecrets}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {projects.length === 0 && (
-                      <tr>
-                        <td colSpan={6}>
-                          <EmptyState
-                            icon={<IconFolder size={20} />}
-                            title={lang === 'zh' ? '还没有商户项目' : 'No Merchant Projects'}
-                            description={lang === 'zh' ? '每个项目拥有独立的 API Key、Webhook 密钥与观察钱包池，支持多站点隔离。' : 'Each project gets isolated API keys, webhook secrets, and watch-only wallets.'}
-                            action={!demoMode ? { label: t.ctaNewProject, onClick: () => setModal('create_project') } : undefined}
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <ProjectsTab
+              lang={lang}
+              t={t}
+              demoMode={demoMode}
+              projects={projects}
+              copiedKey={copiedKey}
+              pendingIds={pendingIds}
+              copyVal={copyVal}
+              openEditProject={openEditProject}
+              toggleProjectEasyPay={toggleProjectEasyPay}
+              rotateProjectSecrets={rotateProjectSecrets}
+              onNewProject={() => setModal('create_project')}
+            />
           )}
-
-          {/* WALLETS PAGE */}
           {dashboardLoaded && page === 'wallets' && (
-            <div className="panel">
-              <div className="panel-header">
-                <div>
-                  <h3 className="panel-title">{t.titleWallets}</h3>
-                  <div className="panel-subtitle">Watch-only public addresses · Zero private keys stored</div>
-                </div>
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr><th>Project</th><th>Chain / Asset</th><th>Public Address</th><th>Mode</th><th>Status</th><th>Actions</th></tr>
-                  </thead>
-                  <tbody>
-                    {wallets.map((w) => {
-                      const cm = chainCatalog.find((c) => c.id === w.Chain);
-                      const tm = cm?.tokens.find((tk) => tk.symbol === w.Asset);
-                      const cfg = chainConfigs.find((c) => c.chain_id === w.Chain);
-                      return (
-                        <tr key={w.ID}>
-                          <td style={{ fontWeight: 500 }}>{projectNameById(w.ProjectID)}</td>
-                          <td>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
-                                <ChainDot chain={w.Chain} /> {cm ? `${cm.name} (${cm.token_standard})` : w.Chain.toUpperCase()} / {w.Asset}
-                              </span>
-                              {tm && (
-                                <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
-                                  {tm.contract_address.slice(0, 8)}...{tm.contract_address.slice(-6)}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="mono" style={{ fontSize: 12 }}>{w.Address}</td>
-                          <td><span className="badge badge-neutral">{w.Mode}</span></td>
-                          <td>
-                            <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
-                              <span className={w.IsEnabled ? 'badge badge-success' : 'badge badge-danger'}>
-                                {w.IsEnabled ? t.active : t.inactive}
-                              </span>
-                              {cm && !cm.scanner_active && (
-                                <button
-                                  type="button"
-                                  className="badge badge-warn"
-                                  style={{ cursor: 'pointer' }}
-                                  onClick={() => {
-                                    setPage('chains');
-                                    if (cfg) openEditChain(cfg);
-                                  }}
-                                  title={lang === 'zh' ? '该链未配置 RPC 扫块器，点击立即配置' : 'RPC scanner off; click to configure'}
-                                >
-                                  {lang === 'zh' ? '未启扫块 · 去配置' : 'RPC Off · Fix'}
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', gap: 6 }}>
-                              <button className="btn btn-secondary btn-sm" disabled={demoMode || pendingIds.has(`w-${w.ID}`)} onClick={() => toggleWallet(w)}>
-                                {w.IsEnabled ? t.inactive : t.active}
-                              </button>
-                              <button className="btn btn-danger btn-sm" disabled={demoMode} onClick={() => deleteWallet(w)}>{t.delete}</button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {wallets.length === 0 && (
-                      <tr>
-                        <td colSpan={6}>
-                          <EmptyState
-                            icon={<IconWallet size={20} />}
-                            title={lang === 'zh' ? '尚未绑定观察钱包' : 'No Watch-Only Wallets'}
-                            description={lang === 'zh' ? '只需填写您的冷钱包/热钱包公钥地址，系统绝不接触私钥。' : 'Add your own public wallet addresses — OpenPayGate never touches private keys.'}
-                            action={!demoMode ? { label: t.ctaAddWallet, onClick: () => setModal('add_wallet') } : undefined}
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <WalletsTab
+              lang={lang}
+              t={t}
+              demoMode={demoMode}
+              wallets={wallets}
+              chainCatalog={chainCatalog}
+              chainConfigs={chainConfigs}
+              pendingIds={pendingIds}
+              projectNameById={projectNameById}
+              setPage={setPage}
+              openEditChain={openEditChain}
+              toggleWallet={toggleWallet}
+              deleteWallet={deleteWallet}
+              onAddWallet={() => setModal('add_wallet')}
+            />
           )}
-
-          {/* CHAINS & TOKENS CONFIG PAGE */}
           {dashboardLoaded && page === 'chains' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div className="callout callout-warn">
-                <IconAlert size={15} />
-                <span>
-                  {lang === 'zh'
-                    ? '在此修改公链启停、RPC 节点、确认数或稳定币合约后会立即热重载扫块器与收银台，无需重启服务。未启用的公链默认折叠，点击即可展开。'
-                    : 'Changes hot-reload scanners and checkout immediately without restarting. Inactive chains are collapsed by default.'}
-                </span>
-              </div>
-              {chainConfigs.map((c) => {
-                const isExpanded = expandedChains[c.chain_id] ?? c.scanner_active;
-                return (
-                  <div className="panel" key={c.chain_id} style={{ marginBottom: 0 }}>
-                    <div className="panel-header" style={{ flexWrap: 'wrap', gap: 12 }}>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedChains((prev) => ({ ...prev, [c.chain_id]: !isExpanded }))}
-                        style={{
-                          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
-                          background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left', color: 'inherit',
-                        }}
-                        aria-expanded={isExpanded}
-                      >
-                        <span style={{ color: 'var(--muted)', display: 'inline-flex' }}>
-                          {isExpanded ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
-                        </span>
-                        <ChainDot chain={c.chain_id} />
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <h3 className="panel-title" style={{ margin: 0 }}>{c.name}</h3>
-                            <span className="badge badge-neutral mono">{c.token_standard}</span>
-                            {c.evm_chain_id ? <span className="badge badge-neutral mono">ChainID {c.evm_chain_id}</span> : null}
-                            <span className={c.scanner_active ? 'badge badge-success' : 'badge badge-neutral'}>
-                              {c.scanner_active
-                                ? (lang === 'zh' ? '扫块运行中' : 'Scanner Live')
-                                : (lang === 'zh' ? '已停用' : 'Disabled')}
-                            </span>
-                            <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                              {c.tokens.length} {lang === 'zh' ? '个代币' : 'tokens'}
-                            </span>
-                          </div>
-                          <div className="panel-subtitle mono" style={{ marginTop: 4 }}>
-                            RPC: {c.rpc_urls.length > 0 ? c.rpc_urls[0] : (lang === 'zh' ? '未配置' : 'Not configured')}
-                            {c.rpc_urls.length > 1 ? ` (+${c.rpc_urls.length - 1})` : ''}
-                            {' · '}
-                            {lang === 'zh' ? `确认数 ${c.required_confirmations}` : `${c.required_confirmations} confs`}
-                            {c.family === 'tron' && c.has_api_key ? ' · API Key ✓' : ''}
-                          </div>
-                        </div>
-                      </button>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          disabled={pendingIds.has(`rpc-${c.chain_id}`) || c.rpc_urls.length === 0}
-                          onClick={() => runTestChainRPC(c.chain_id)}
-                        >
-                          {pendingIds.has(`rpc-${c.chain_id}`) ? <IconRefresh size={12} className="spin" /> : null}
-                          {lang === 'zh' ? '测试 RPC' : 'Test RPC'}
-                        </button>
-                        <button className="btn btn-secondary btn-sm" disabled={demoMode} onClick={() => openEditChain(c)}>
-                          {lang === 'zh' ? '配置 RPC / 参数' : 'Configure'}
-                        </button>
-                        <button className="btn btn-secondary btn-sm" disabled={demoMode} onClick={() => openAddToken(c)}>
-                          <IconPlus size={13} /> {lang === 'zh' ? '添加稳定币' : 'Add Token'}
-                        </button>
-                        <button
-                          className={`btn btn-sm ${c.is_enabled ? 'btn-danger' : 'btn-primary'}`}
-                          disabled={demoMode || pendingIds.has(`ch-${c.chain_id}`)}
-                          onClick={() => toggleChainEnabled(c)}
-                        >
-                          {c.is_enabled ? t.inactive : t.active}
-                        </button>
-                      </div>
-                    </div>
-                    {isExpanded && (
-                      <div className="table-wrap">
-                        <table className="data-table">
-                          <thead>
-                            <tr>
-                              <th>{lang === 'zh' ? '币种' : 'Symbol'}</th>
-                              <th>{lang === 'zh' ? '合约地址（支付页展示给用户核验）' : 'Contract Address'}</th>
-                              <th>Decimals</th>
-                              <th>{lang === 'zh' ? '状态' : 'Status'}</th>
-                              <th>{lang === 'zh' ? '操作' : 'Actions'}</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {c.tokens.map((tk) => (
-                              <tr key={tk.id}>
-                                <td style={{ fontWeight: 600 }}>
-                                  {tk.symbol}
-                                  {tk.aliases && tk.aliases.length > 0 && (
-                                    <span style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 400, marginLeft: 6 }}>
-                                      ({tk.aliases.join(', ')})
-                                    </span>
-                                  )}
-                                </td>
-                                <td>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                    <span className="mono" style={{ fontSize: 12 }}>{tk.contract_address}</span>
-                                    <button
-                                      className="btn btn-ghost btn-sm"
-                                      style={{ padding: '0 5px' }}
-                                      onClick={() => copyVal(tk.id, tk.contract_address)}
-                                    >
-                                      {copiedKey === tk.id ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                                    </button>
-                                    {safeHttpUrl(tk.explorer_token_url) && (
-                                      <a
-                                        href={safeHttpUrl(tk.explorer_token_url)}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="btn btn-ghost btn-sm"
-                                        style={{ padding: '0 5px', textDecoration: 'none' }}
-                                      >
-                                        <IconExternal size={12} />
-                                      </a>
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="mono">{tk.decimals}</td>
-                                <td>
-                                  <span className={tk.is_enabled ? 'badge badge-success' : 'badge badge-neutral'}>
-                                    {tk.is_enabled ? t.active : t.inactive}
-                                  </span>
-                                </td>
-                                <td>
-                                  <div style={{ display: 'flex', gap: 6 }}>
-                                    <button className="btn btn-secondary btn-sm" disabled={demoMode || pendingIds.has(`tk-${tk.id}`)} onClick={() => toggleTokenEnabled(tk)}>
-                                      {tk.is_enabled ? t.inactive : t.active}
-                                    </button>
-                                    <button className="btn btn-danger btn-sm" disabled={demoMode} onClick={() => deleteToken(tk)}>
-                                      {t.delete}
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
-                            {c.tokens.length === 0 && (
-                              <tr>
-                                <td colSpan={5}>
-                                  <EmptyState
-                                    title={lang === 'zh' ? '该链尚未添加稳定币' : 'No Tokens Configured'}
-                                    action={!demoMode ? { label: lang === 'zh' ? '添加稳定币' : 'Add Token', onClick: () => openAddToken(c) } : undefined}
-                                  />
-                                </td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            <ChainsTab
+              lang={lang}
+              t={t}
+              demoMode={demoMode}
+              chainConfigs={chainConfigs}
+              expandedChains={expandedChains}
+              setExpandedChains={setExpandedChains}
+              pendingIds={pendingIds}
+              copiedKey={copiedKey}
+              copyVal={copyVal}
+              runTestChainRPC={runTestChainRPC}
+              openEditChain={openEditChain}
+              openAddToken={openAddToken}
+              toggleChainEnabled={toggleChainEnabled}
+              toggleTokenEnabled={toggleTokenEnabled}
+              deleteToken={deleteToken}
+            />
           )}
-
-          {/* ORDERS PAGE */}
           {dashboardLoaded && page === 'orders' && (
-            <div className="panel">
-              <div className="panel-header" style={{ flexWrap: 'wrap', gap: 12 }}>
-                <div>
-                  <h3 className="panel-title">{t.titleOrders} ({ordersTotal})</h3>
-                  <div className="panel-subtitle">
-                    {lang === 'zh' ? '点击任意订单行展开详情抽屉 · 支持 / 搜索、J/K 选择、Enter 查看' : 'Click any row to inspect · Press / to search, J/K to navigate, Enter to inspect'}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <input
-                    ref={orderSearchRef}
-                    className="input"
-                    style={{ width: '100%', maxWidth: 250, flex: '1 1 180px', height: 34 }}
-                    value={orderQuery}
-                    onChange={(e) => setOrderQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        setOrderOffset(0);
-                        fetchOrders(orderQuery, orderStatus, 0);
-                      }
-                    }}
-                    placeholder={t.searchPlaceholder}
-                  />
-                  <select
-                    className="select"
-                    style={{ width: 140, height: 34 }}
-                    value={orderStatus}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setOrderStatus(next);
-                      setOrderOffset(0);
-                      fetchOrders(orderQuery, next, 0);
-                    }}
-                  >
-                    <option value="all">{t.allStatus}</option>
-                    <option value="pending">{lang === 'zh' ? '待支付 (pending)' : 'pending'}</option>
-                    <option value="detected">{lang === 'zh' ? '已检测到 (detected)' : 'detected'}</option>
-                    <option value="confirming">{lang === 'zh' ? '确认中 (confirming)' : 'confirming'}</option>
-                    <option value="paid">{lang === 'zh' ? '已支付 (paid)' : 'paid'}</option>
-                    <option value="overpaid">{lang === 'zh' ? '超额支付 (overpaid)' : 'overpaid'}</option>
-                    <option value="underpaid">{lang === 'zh' ? '少付待核 (underpaid)' : 'underpaid'}</option>
-                    <option value="expired">{lang === 'zh' ? '已超时 (expired)' : 'expired'}</option>
-                    <option value="cancelled">{lang === 'zh' ? '已取消 (cancelled)' : 'cancelled'}</option>
-                  </select>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setOrderOffset(0);
-                      fetchOrders(orderQuery, orderStatus, 0);
-                    }}
-                  >
-                    {t.searchBtn}
-                  </button>
-                </div>
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr><th>Order ID</th><th>Merchant Order</th><th>Fiat</th><th>Chain / Asset</th><th>Expected</th><th>Status</th><th>Actions</th></tr>
-                  </thead>
-                  <tbody>
-                    {orders.map((o, idx) => {
-                      const isTerminal = o.Status === 'paid' || o.Status === 'overpaid' || o.Status === 'cancelled';
-                      const canCancel = o.Status === 'created' || o.Status === 'pending';
-                      return (
-                        <tr
-                          key={o.ID}
-                          className={`row-clickable${selectedRowIdx === idx ? ' row-selected' : ''}`}
-                          onClick={() => {
-                            setSelectedRowIdx(idx);
-                            openOrderDrawer(o);
-                          }}
-                        >
-                          <td className="mono" style={{ fontSize: 12 }}>{o.ID}</td>
-                          <td style={{ fontWeight: 500 }}>{o.MerchantOrderID}</td>
-                          <td className="mono">{o.FiatAmount} {o.FiatCurrency}</td>
-                          <td>
-                            {o.Chain ? (
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                                <ChainDot chain={o.Chain} /> {o.Chain.toUpperCase()} / {o.Asset}
-                              </span>
-                            ) : <span style={{ color: 'var(--muted)' }}>{t.awaitSelect}</span>}
-                          </td>
-                          <td className="mono" style={{ fontWeight: 600 }}>{o.ExpectedAmount || '-'}</td>
-                          <td><StatusBadge status={o.Status} lang={lang} /></td>
-                          <td onClick={(e) => e.stopPropagation()}>
-                            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                              <a href={`/checkout/${o.CheckoutToken}`} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{ textDecoration: 'none' }}>
-                                {t.openCheckout} <IconExternal size={12} />
-                              </a>
-                              {!isTerminal && (
-                                <button className="btn btn-secondary btn-sm" disabled={demoMode || pendingIds.has(`paid-${o.ID}`)} onClick={() => markOrderPaid(o)}>
-                                  {t.markPaid}
-                                </button>
-                              )}
-                              {canCancel && (
-                                <button className="btn btn-danger btn-sm" disabled={demoMode} onClick={() => cancelOrder(o)}>
-                                  {t.cancelOrder}
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {orders.length === 0 && (
-                      <tr>
-                        <td colSpan={7}>
-                          {orderQuery.trim() || orderStatus !== 'all' ? (
-                            <EmptyState
-                              icon={<IconSearch size={20} />}
-                              title={lang === 'zh' ? '没有匹配的订单' : 'No Matching Orders'}
-                              description={lang === 'zh' ? '尝试调整搜索关键词或清空状态筛选。' : 'Try adjusting your query or clearing filters.'}
-                              action={{
-                                label: lang === 'zh' ? '清空筛选条件' : 'Clear Filters',
-                                onClick: () => {
-                                  setOrderQuery('');
-                                  setOrderStatus('all');
-                                  setOrderOffset(0);
-                                  void fetchOrders('', 'all', 0);
-                                },
-                              }}
-                            />
-                          ) : (
-                            <EmptyState
-                              icon={<IconReceipt size={20} />}
-                              title={lang === 'zh' ? '还没有收款订单' : 'No Payment Orders Yet'}
-                              description={lang === 'zh' ? '可通过 API 创建订单，或先发起一笔测试订单体验完整链路。' : 'Create orders via API or launch a test checkout order.'}
-                              action={!demoMode ? { label: t.ctaTestOrder, onClick: () => { setTestCheckoutURL(''); setModal('create_test_order'); } } : undefined}
-                            />
-                          )}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {/* Pagination Footer */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderTop: '1px solid var(--border)' }}>
-                <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
-                  {ordersTotal > 0 ? `${orderOffset + 1} – ${Math.min(orderOffset + orders.length, ordersTotal)} / ${ordersTotal}` : '0 / 0'}
-                </span>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    disabled={orderOffset === 0}
-                    onClick={() => {
-                      const next = Math.max(0, orderOffset - orderLimit);
-                      setOrderOffset(next);
-                      fetchOrders(orderQuery, orderStatus, next);
-                    }}
-                  >
-                    {t.prevPage}
-                  </button>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    disabled={orderOffset + orderLimit >= ordersTotal}
-                    onClick={() => {
-                      const next = orderOffset + orderLimit;
-                      setOrderOffset(next);
-                      fetchOrders(orderQuery, orderStatus, next);
-                    }}
-                  >
-                    {t.nextPage}
-                  </button>
-                </div>
-              </div>
-            </div>
+            <OrdersTab
+              lang={lang}
+              t={t}
+              demoMode={demoMode}
+              orders={orders}
+              ordersTotal={ordersTotal}
+              projects={projects}
+              orderProjectId={orderProjectId}
+              setOrderProjectId={setOrderProjectId}
+              orderQuery={orderQuery}
+              setOrderQuery={setOrderQuery}
+              orderStatus={orderStatus}
+              setOrderStatus={setOrderStatus}
+              orderOffset={orderOffset}
+              setOrderOffset={setOrderOffset}
+              orderLimit={orderLimit}
+              orderSearchRef={orderSearchRef}
+              selectedRowIdx={selectedRowIdx}
+              setSelectedRowIdx={setSelectedRowIdx}
+              pendingIds={pendingIds}
+              fetchOrders={fetchOrders}
+              openOrderDrawer={openOrderDrawer}
+              markOrderPaid={markOrderPaid}
+              cancelOrder={cancelOrder}
+              onOpenTestOrder={() => {
+                setTestCheckoutURL('');
+                setModal('create_test_order');
+              }}
+            />
           )}
-
-          {/* ORPHANS PAGE */}
           {dashboardLoaded && page === 'orphans' && (
-            <div className="panel">
-              <div className="panel-header">
-                <div>
-                  <h3 className="panel-title">{t.titleOrphans} ({orphans.length})</h3>
-                  <div className="panel-subtitle">
-                    {lang === 'zh' ? '系统已按同链同币与金额最接近程度智能排序候选订单' : 'Candidate orders are auto-ranked by chain, asset, and closest amount'}
-                  </div>
-                </div>
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr><th>TxHash</th><th>Chain / Asset</th><th>Amount</th><th>Bind to Order</th></tr>
-                  </thead>
-                  <tbody>
-                    {orphans.map((tx) => {
-                      const txAmt = parseFloat(tx.Amount || '0') || 0;
-                      const candidates = orders
-                        .filter(
-                          (o) =>
-                            o.Status !== 'paid' &&
-                            o.Status !== 'overpaid' &&
-                            o.Status !== 'cancelled' &&
-                            (!o.Chain || o.Chain === tx.Chain) &&
-                            (!o.Asset || o.Asset === tx.Asset)
-                        )
-                        .map((o) => {
-                          const exp = parseFloat(o.ExpectedAmount || o.FiatAmount || '0') || 0;
-                          const diff = txAmt - exp;
-                          return { order: o, diff, absDiff: Math.abs(diff) };
-                        })
-                        .sort((a, b) => a.absDiff - b.absDiff);
-                      return (
-                        <tr key={tx.ID}>
-                          <td className="mono" style={{ fontSize: 12, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis' }} title={tx.TxHash}>
-                            {tx.TxHash}
-                          </td>
-                          <td>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                              <ChainDot chain={tx.Chain} /> {tx.Chain.toUpperCase()} / {tx.Asset}
-                            </span>
-                          </td>
-                          <td className="mono" style={{ fontWeight: 600 }}>{tx.Amount}</td>
-                          <td>
-                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                              {candidates.length > 0 && (
-                                <select
-                                  className="select"
-                                  style={{ height: 32, maxWidth: 260, fontSize: 12 }}
-                                  value={candidates.some((c) => c.order.ID === bindOrderIDs[tx.ID]) ? bindOrderIDs[tx.ID] : ''}
-                                  onChange={(e) => setBindOrderIDs({ ...bindOrderIDs, [tx.ID]: e.target.value })}
-                                >
-                                  <option value="">{lang === 'zh' ? '选择智能推荐订单...' : 'Pick smart-ranked order...'}</option>
-                                  {candidates.map(({ order: c, diff }, idx) => {
-                                    const diffStr = `${diff >= 0 ? '+' : ''}${diff.toFixed(4)}`;
-                                    return (
-                                      <option key={c.ID} value={c.ID}>
-                                        {idx === 0 ? (lang === 'zh' ? '★ 推荐 · ' : '★ Best · ') : ''}
-                                        {c.MerchantOrderID} ({c.ExpectedAmount || c.FiatAmount} · Δ{diffStr})
-                                      </option>
-                                    );
-                                  })}
-                                </select>
-                              )}
-                              <input
-                                className="input mono"
-                                style={{ height: 32, width: 170 }}
-                                placeholder="ord_..."
-                                value={bindOrderIDs[tx.ID] || ''}
-                                onChange={(e) => setBindOrderIDs({ ...bindOrderIDs, [tx.ID]: e.target.value })}
-                              />
-                              <button
-                                className="btn btn-primary btn-sm"
-                                disabled={pendingIds.has(`bind-${tx.ID}`)}
-                                onClick={() => bindOrphan(tx.ID)}
-                              >
-                                {t.bind}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {orphans.length === 0 && (
-                      <tr>
-                        <td colSpan={4}>
-                          <EmptyState
-                            icon={<IconCheck size={20} />}
-                            title={lang === 'zh' ? '暂无待核销的孤儿入账' : 'All Clear — No Unmatched Transfers'}
-                            description={lang === 'zh' ? '所有链上入账均已精准自动匹配。若将来出现少付或超时入账，会自动留痕在此供一键补单。' : 'All on-chain transfers matched cleanly. Any underpaid or late transfers will appear here for 1-click reconciliation.'}
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <OrphansTab
+              lang={lang}
+              t={t}
+              orphans={orphans}
+              orders={orders}
+              bindOrderIDs={bindOrderIDs}
+              setBindOrderIDs={setBindOrderIDs}
+              pendingIds={pendingIds}
+              bindOrphan={bindOrphan}
+            />
           )}
-
-          {/* WEBHOOKS PAGE */}
           {dashboardLoaded && page === 'webhooks' && (
-            <div className="panel">
-              <div className="panel-header">
-                <div>
-                  <h3 className="panel-title">{t.titleWebhooks} ({webhooks.length})</h3>
-                  <div className="panel-subtitle">
-                    {lang === 'zh' ? '点击任意行查看完整投递错误与关联订单 · 指数退避重试' : 'Click any row to inspect full error details · Exponential backoff outbox'}
-                  </div>
-                </div>
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr><th>Event</th><th>Order ID</th><th>Target URL</th><th>Status / HTTP</th><th>Tries</th><th>Error</th><th>Actions</th></tr>
-                  </thead>
-                  <tbody>
-                    {webhooks.map((w, idx) => (
-                      <tr
-                        key={w.ID}
-                        className={`row-clickable${selectedRowIdx === idx ? ' row-selected' : ''}`}
-                        onClick={() => {
-                          setSelectedRowIdx(idx);
-                          setInspectedWebhook(w);
-                        }}
-                      >
-                        <td className="mono" style={{ fontSize: 12 }}>{w.EventType}</td>
-                        <td className="mono" style={{ fontSize: 12 }}>{w.OrderID}</td>
-                        <td className="mono" style={{ fontSize: 12, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis' }}>{w.TargetURL}</td>
-                        <td>
-                          <StatusBadge status={w.Status} lang={lang} suffix={w.LastHTTPStatus ? `· ${w.LastHTTPStatus}` : undefined} />
-                        </td>
-                        <td className="mono">{w.AttemptCount}</td>
-                        <td style={{ fontSize: 12, color: 'var(--muted)', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.LastError || '-'}</td>
-                        <td onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            disabled={demoMode || pendingIds.has(`wh-${w.ID}`)}
-                            onClick={() => resendWebhook(w.ID)}
-                          >
-                            {pendingIds.has(`wh-${w.ID}`) ? <IconRefresh size={12} className="spin" /> : null}
-                            {t.resend}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                    {webhooks.length === 0 && (
-                      <tr>
-                        <td colSpan={7}>
-                          <EmptyState
-                            icon={<IconWebhook size={20} />}
-                            title={lang === 'zh' ? '暂无回调投递日志' : 'No Webhook Deliveries Yet'}
-                            description={lang === 'zh' ? '当订单完成支付时，系统将自动发送 HMAC-SHA256 或 EasyPay 回调并记录在此。' : 'HMAC-SHA256 and EasyPay deliveries will appear here as orders are paid.'}
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <WebhooksTab
+              lang={lang}
+              t={t}
+              demoMode={demoMode}
+              webhooks={webhooks}
+              selectedRowIdx={selectedRowIdx}
+              setSelectedRowIdx={setSelectedRowIdx}
+              setInspectedWebhook={setInspectedWebhook}
+              pendingIds={pendingIds}
+              resendWebhook={resendWebhook}
+            />
           )}
-
-          {/* SYSTEM SETTINGS PAGE */}
           {dashboardLoaded && page === 'settings' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: 18 }}>
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h3 className="panel-title">{lang === 'zh' ? '法币汇率与加点配置' : 'FX Exchange Rate Controls'}</h3>
-                    <div className="panel-subtitle">
-                      {lang === 'zh'
-                        ? '用于 CNY / EUR 等非法币美元订单自动换算 USDT/USDC，保存后立即热生效'
-                        : 'Controls live FX markup and fixed overrides for non-USD orders (hot-reloads immediately)'}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <div className="field">
-                    <label>
-                      {lang === 'zh' ? '实时汇率加点 (bps，100 = +1.00%，支持 -5000 ~ 5000)' : 'Live FX Markup (bps, 100 = +1.00%)'}
-                    </label>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <input
-                        className="input mono"
-                        type="number"
-                        value={rateMarkupBps}
-                        onChange={(e) => setRateMarkupBps(e.target.value)}
-                        style={{ maxWidth: 160 }}
-                      />
-                      <span className="badge badge-neutral mono">
-                        {(() => {
-                          const bps = parseInt(rateMarkupBps || '0', 10) || 0;
-                          return `${bps >= 0 ? '+' : ''}${(bps / 100).toFixed(2)}%`;
-                        })()}
-                      </span>
-                      <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>
-                        {(() => {
-                          const bps = parseInt(rateMarkupBps || '0', 10) || 0;
-                          const sample = (100 * (1 + bps / 10000)).toFixed(2);
-                          return lang === 'zh' ? `示例：$100 → $${sample}` : `e.g. $100 → $${sample}`;
-                        })()}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>
-                      {lang === 'zh' ? '固定汇率覆盖（每行一个 CODE=RATE，如 CNY=7.30，留空则走实时汇率）' : 'Fixed Fiat-per-USD Overrides (one per line, e.g. CNY=7.30)'}
-                    </label>
-                    <textarea
-                      className="input mono"
-                      rows={3}
-                      style={{ height: 'auto', padding: '8px 10px', fontSize: 12 }}
-                      value={rateOverridesText}
-                      onChange={(e) => setRateOverridesText(e.target.value)}
-                      placeholder={'CNY=7.30\nEUR=0.92'}
-                    />
-                  </div>
-                  <div>
-                    <button className="btn btn-primary" disabled={demoMode} onClick={saveRateSettings}>
-                      {lang === 'zh' ? '保存汇率配置' : 'Save FX Settings'}
-                    </button>
-                  </div>
-
-                  <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                      {lang === 'zh' ? '实时汇率试算（基于当前已保存配置）' : 'Live Rate Preview (Active Config)'}
-                    </div>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <input
-                        className="input mono"
-                        style={{ width: 110 }}
-                        value={previewAmount}
-                        onChange={(e) => setPreviewAmount(e.target.value)}
-                        placeholder="100"
-                      />
-                      <select className="select" style={{ width: 100 }} value={previewFiat} onChange={(e) => setPreviewFiat(e.target.value)}>
-                        <option value="CNY">CNY</option>
-                        <option value="EUR">EUR</option>
-                        <option value="GBP">GBP</option>
-                        <option value="HKD">HKD</option>
-                        <option value="JPY">JPY</option>
-                      </select>
-                      <button className="btn btn-secondary btn-sm" onClick={runRatePreview}>
-                        {lang === 'zh' ? '试算' : 'Calculate'}
-                      </button>
-                    </div>
-                    {ratePreview && (
-                      <div className="callout callout-success mono" style={{ fontSize: 12 }}>
-                        <span>
-                          {ratePreview.fiat_amount} {ratePreview.fiat_currency} ≈ <strong>{ratePreview.estimated_usd} USDT/USDC</strong> (1 USD ≈ {ratePreview.fiat_per_usd} {ratePreview.fiat_currency})
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h3 className="panel-title">{lang === 'zh' ? 'Telegram 实时告警通知' : 'Telegram Instant Alerts'}</h3>
-                    <div className="panel-subtitle">
-                      {lang === 'zh'
-                        ? '收款确认、链上重组 (Reorg) 及孤儿入账实时推送到指定群组或个人'
-                        : 'Instant notifications for confirmed payments, reorgs, and orphan transfers'}
-                    </div>
-                  </div>
-                  <span className={tgEnabled && hasTgToken ? 'badge badge-success' : 'badge badge-neutral'}>
-                    {tgEnabled && hasTgToken ? t.enabled : t.disabled}
-                  </span>
-                </div>
-                <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-                    <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabled(e.target.checked)} />
-                    {lang === 'zh' ? '启用 Telegram 实时告警' : 'Enable Telegram Alerts'}
-                  </label>
-                  <div className="field">
-                    <label>
-                      Bot Token{' '}
-                      {hasTgToken
-                        ? (lang === 'zh' ? '（已 AES-256-GCM 加密存储，留空保持不变）' : '(saved encrypted; leave blank to keep)')
-                        : '(from @BotFather)'}
-                    </label>
-                    <input
-                      className="input mono"
-                      type="password"
-                      value={tgBotToken}
-                      onChange={(e) => setTgBotToken(e.target.value)}
-                      placeholder="123456:ABC-DEF..."
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Chat ID</label>
-                    <input
-                      className="input mono"
-                      value={tgChatID}
-                      onChange={(e) => setTgChatID(e.target.value)}
-                      placeholder="-1001234567890"
-                    />
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button className="btn btn-primary" disabled={demoMode} onClick={saveTelegramSettings}>
-                      {lang === 'zh' ? '保存告警配置' : 'Save Alert Settings'}
-                    </button>
-                    <button className="btn btn-secondary" disabled={demoMode || tgTesting} onClick={sendTestTelegram}>
-                      {tgTesting ? (lang === 'zh' ? '发送中...' : 'Sending...') : (lang === 'zh' ? '发送测试消息' : 'Send Test Alert')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h3 className="panel-title">
-                      {lang === 'zh' ? '扫块频率与空闲降频' : 'Scanner Polling & Idle Backoff'}
-                    </h3>
-                    <div className="panel-subtitle">
-                      {lang === 'zh'
-                        ? '调整有订单时的活跃扫块间隔与无待收款订单时的空闲降频间隔，保存后立即热生效'
-                        : 'Configure active scan cadence and idle backoff interval when no orders are pending (hot-reloads immediately)'}
-                    </div>
-                  </div>
-                  <span className="badge badge-neutral mono">
-                    {scannerIntervalSec || '4'}s / {Math.max(parseInt(scannerIdleIntervalSec || '15', 10) || 15, parseInt(scannerIntervalSec || '4', 10) || 4)}s
-                  </span>
-                </div>
-                <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <div className="field">
-                    <label>
-                      {lang === 'zh'
-                        ? '活跃扫块间隔（秒，1 ~ 60，存在待收款订单或追块时生效）'
-                        : 'Active Scan Interval (seconds, 1..60, when orders are pending or catching up)'}
-                    </label>
-                    <input
-                      className="input mono"
-                      type="number"
-                      min={1}
-                      max={60}
-                      value={scannerIntervalSec}
-                      onChange={(e) => setScannerIntervalSec(e.target.value)}
-                      style={{ maxWidth: 160 }}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>
-                      {lang === 'zh'
-                        ? '空闲降频间隔（秒，1 ~ 300，无活跃订单且已追平最新块时生效；新订单激活时 0ms 唤醒）'
-                        : 'Idle Polling Interval (seconds, 1..300, when idle & caught up; wakes in 0ms on new order)'}
-                    </label>
-                    <input
-                      className="input mono"
-                      type="number"
-                      min={1}
-                      max={300}
-                      value={scannerIdleIntervalSec}
-                      onChange={(e) => setScannerIdleIntervalSec(e.target.value)}
-                      style={{ maxWidth: 160 }}
-                    />
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>
-                    {lang === 'zh'
-                      ? '提示：默认活跃 4 秒 / 空闲 15 秒可节省 70%+ 免费 RPC 额度；若空闲间隔小于活跃间隔，保存时将自动钳制为活跃间隔。'
-                      : 'Tip: Default 4s active / 15s idle reduces free RPC usage by 70%+. If idle interval is below active interval, it will be clamped to the active interval.'}
-                  </div>
-                  <div>
-                    <button className="btn btn-primary" disabled={demoMode} onClick={saveScannerSettings}>
-                      {lang === 'zh' ? '保存扫块配置' : 'Save Scanner Settings'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <SettingsTab
+              lang={lang}
+              t={t}
+              demoMode={demoMode}
+              rateMarkupBps={rateMarkupBps}
+              setRateMarkupBps={setRateMarkupBps}
+              rateOverridesText={rateOverridesText}
+              setRateOverridesText={setRateOverridesText}
+              saveRateSettings={saveRateSettings}
+              previewAmount={previewAmount}
+              setPreviewAmount={setPreviewAmount}
+              previewFiat={previewFiat}
+              setPreviewFiat={setPreviewFiat}
+              runRatePreview={runRatePreview}
+              ratePreview={ratePreview}
+              tgEnabled={tgEnabled}
+              setTgEnabled={setTgEnabled}
+              hasTgToken={hasTgToken}
+              tgBotToken={tgBotToken}
+              setTgBotToken={setTgBotToken}
+              tgChatID={tgChatID}
+              setTgChatID={setTgChatID}
+              tgTesting={tgTesting}
+              saveTelegramSettings={saveTelegramSettings}
+              sendTestTelegram={sendTestTelegram}
+              scannerIntervalSec={scannerIntervalSec}
+              setScannerIntervalSec={setScannerIntervalSec}
+              scannerIdleIntervalSec={scannerIdleIntervalSec}
+              setScannerIdleIntervalSec={setScannerIdleIntervalSec}
+              saveScannerSettings={saveScannerSettings}
+            />
           )}
-
-          {/* SECURITY & 2FA PAGE */}
           {dashboardLoaded && page === 'security' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))', gap: 18 }}>
-              {/* Change Password */}
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h3 className="panel-title">{t.secChangePassTitle}</h3>
-                    <div className="panel-subtitle">{t.secChangePassSub}</div>
-                  </div>
-                </div>
-                <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <div className="field">
-                    <label>{t.curPassword}</label>
-                    <input className="input" type="password" value={curPass} onChange={(e) => setCurPass(e.target.value)} />
-                  </div>
-                  <div className="field">
-                    <label>{t.newPassword}</label>
-                    <input className="input" type="password" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
-                  </div>
-                  <div>
-                    <button className="btn btn-primary" disabled={demoMode} onClick={changePassword}>{t.updatePassBtn}</button>
-                  </div>
-                </div>
-              </div>
-
-              {/* TOTP 2FA */}
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h3 className="panel-title">{t.secTotpTitle}</h3>
-                    <div className="panel-subtitle">{t.secTotpSub}</div>
-                  </div>
-                  <span className={totpEnabled ? 'badge badge-success' : 'badge badge-neutral'}>
-                    {totpEnabled ? t.totpEnabledBadge : t.totpDisabledBadge}
-                  </span>
-                </div>
-                <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  {!totpEnabled && !totpSetup && (
-                    <div>
-                      <button className="btn btn-primary" disabled={demoMode} onClick={startTOTPSetup}>{t.setupTotpBtn}</button>
-                    </div>
-                  )}
-
-                  {!totpEnabled && totpSetup && (
-                    <>
-                      <div style={{ display: 'flex', justifyContent: 'center', padding: 14, background: '#fff', borderRadius: 10, width: 'fit-content' }}>
-                        <QRCodeSVG value={totpSetup.otpauth_uri} size={160} />
-                      </div>
-                      <div className="copy-field">
-                        <div style={{ minWidth: 0 }}>
-                          <div className="copy-field-label">Manual Secret</div>
-                          <div className="copy-field-val mono" style={{ fontSize: 12 }}>{totpSetup.secret}</div>
-                        </div>
-                        <button className="btn btn-secondary btn-sm" onClick={() => copyVal('totp', totpSetup.secret)}>
-                          {copiedKey === 'totp' ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                        </button>
-                      </div>
-                      <div className="field">
-                        <label>{t.totpCode}</label>
-                        <input
-                          className="input mono"
-                          value={totpVerifyCode}
-                          onChange={(e) => setTotpVerifyCode(e.target.value)}
-                          placeholder="123456"
-                        />
-                      </div>
-                      <div>
-                        <button className="btn btn-primary" disabled={demoMode} onClick={enableTOTP}>{t.verifyEnableTotp}</button>
-                      </div>
-                    </>
-                  )}
-
-                  {totpEnabled && (
-                    <>
-                      <div className="field">
-                        <label>{t.curPassword}</label>
-                        <input
-                          className="input"
-                          type="password"
-                          value={disableTotpPass}
-                          onChange={(e) => setDisableTotpPass(e.target.value)}
-                          placeholder={t.passLoginPlaceholder}
-                        />
-                      </div>
-                      <div>
-                        <button className="btn btn-danger" disabled={demoMode} onClick={disableTOTP}>{t.disableTotpBtn}</button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
+            <SecurityTab
+              t={t}
+              demoMode={demoMode}
+              curPass={curPass}
+              setCurPass={setCurPass}
+              newPass={newPass}
+              setNewPass={setNewPass}
+              changePassword={changePassword}
+              totpEnabled={totpEnabled}
+              totpSetup={totpSetup}
+              totpVerifyCode={totpVerifyCode}
+              setTotpVerifyCode={setTotpVerifyCode}
+              disableTotpPass={disableTotpPass}
+              setDisableTotpPass={setDisableTotpPass}
+              copiedKey={copiedKey}
+              copyVal={copyVal}
+              startTOTPSetup={startTOTPSetup}
+              enableTOTP={enableTOTP}
+              disableTOTP={disableTOTP}
+            />
           )}
         </main>
       </div>

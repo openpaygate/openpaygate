@@ -55,8 +55,8 @@
 
 * **[生产部署与运维手册（中文）](./docs/DEPLOYMENT_ZH.md)** · [English](./docs/DEPLOYMENT.md) — 预构建镜像一键部署、Caddy 自动 HTTPS + SSE、密码重置、2FA、汇率加点与备份
 * **[易支付（EasyPay）接入指南（中文）](./docs/EASYPAY_ZH.md)** · [English](./docs/EASYPAY.md) — 独角数卡 / V2Board / XBoard 零改动对接配置
-* **[REST API 与 Webhook 文档](./docs/API.md)** — HMAC-SHA256 签名算法、下单/查单接口、SSE 推送、Webhook 验签与指数退避重试
-* **[零依赖 SDK 示例](./examples/)** — [Node.js](./examples/nodejs/index.mjs) · [Python](./examples/python/client.py) · [Go](./examples/go/main.go) · [PHP](./examples/php/client.php)
+* **[REST API 与 Webhook 文档](./docs/API.md)** · **[OpenAPI 3.1 规范](./docs/openapi.yaml)** — HMAC-SHA256 签名算法、下单/查单接口、SSE 推送、Webhook 验签与指数退避重试
+* **[生态插件与零依赖 SDK 示例](./examples/)** — [WooCommerce 插件](./examples/woocommerce-openpaygate/) · [Telegram Bot](./examples/telegram-bot/) · [Cloudflare Worker](./examples/cloudflare-worker/) · [Node.js](./examples/nodejs/index.mjs) · [Python](./examples/python/client.py) · [Go](./examples/go/main.go) · [PHP](./examples/php/client.php)
 * **[安全披露策略](./SECURITY.md)** · **[贡献指南](./CONTRIBUTING.md)** · **[更新日志](./CHANGELOG.md)** · **[技术架构设计文档](./docs/architecture/OpenPayGate_项目立项与技术开发架构文档_v1.1.md)**
 
 ---
@@ -128,17 +128,17 @@ cp .env.example .env
 
 ## 支持的公链与默认确认数
 
-OpenPayGate 开箱原生支持 **7 条公链（共 12 个稳定币合约）**，默认确认块数与防分叉回溯深度定义于 [internal/chain/registry.go](./internal/chain/registry.go)：
+OpenPayGate 开箱原生支持 **7 条公链（共 12 个稳定币合约）**，默认确认块数与防分叉回溯深度定义于 [pkg/chain/registry.go](./pkg/chain/registry.go)：
 
 | 公链 | 代币标准 | 支持稳定币 | 默认确认数 | Reorg 回溯深度 |
 | :--- | :--- | :--- | :---: | :---: |
 | **Tron** | TRC-20 | `USDT` | 19 块 | 20 块 |
 | **Solana** | SPL | `USDC`, `USDT` | 32 块（finalized） | 64 块 |
 | **BNB Smart Chain** | BEP-20 (`56`) | `USDT`, `USDC` | 15 块 | 20 块 |
-| **Base** | ERC-20 (`8453`) | `USDC` | 20 块 | 25 块 |
-| **Ethereum** | ERC-20 (`1`) | `USDT`, `USDC` | 20 块 | 25 块 |
-| **Polygon PoS** | ERC-20 (`137`) | `USDC`, `USDT0` (`USDT`) | 64 块 | 128 块 |
-| **Arbitrum One** | ERC-20 (`42161`) | `USDC`, `USDT0` (`USDT`) | 20 块 | 25 块 |
+| **Base** | ERC-20 (`8453`) | `USDC` | 20 块 | 30 块 |
+| **Ethereum** | ERC-20 (`1`) | `USDT`, `USDC` | 12 块 | 12 块 |
+| **Polygon PoS** | ERC-20 (`137`) | `USDC`, `USDT0` (`USDT`) | 20 块 | 64 块 |
+| **Arbitrum One** | ERC-20 (`42161`) | `USDC`, `USDT0` (`USDT`) | 12 块 | 20 块 |
 
 ---
 
@@ -153,9 +153,9 @@ OpenPayGate 开箱原生支持 **7 条公链（共 12 个稳定币合约）**，
 
 ## 公开路线图（Roadmap）
 
-* **`v0.1.x`（当前版本）**：7 条链 / 12 种稳定币合约、纯 Go 单二进制 + SQLite WAL、防分叉回滚、孤儿补单、原生兼容易支付、Foundry Anvil 本地沙盒。
-* **`v0.2`（规划中）**：支持 PostgreSQL 16+ 与 Redis 存储后端（高并发/多租户 SaaS 模式）、OpenAPI 3.1（`openapi.yaml`）规范文件、Prometheus 监控指标。
-* **`v0.3`（规划中）**：官方 WooCommerce / WHMCS 插件、多币种财务对账报表、更多 L2 与稳定币网络支持。
+* **`v0.1.x`（当前版本）**：7 条链 / 12 种稳定币合约、纯 Go 单二进制 + SQLite WAL、防分叉回滚、孤儿补单、CSV 财务对账导出、Prometheus `/metrics`、OpenAPI 3.1 规范、原生兼容易支付、WooCommerce 插件与 Telegram Bot 模板、Foundry Anvil 本地沙盒。
+* **`v0.2`（规划中）**：支持 PostgreSQL 16+ 与 Redis 存储后端、xPub HD 独立子地址派生。
+* **`v0.3`（规划中）**：WHMCS 插件、多币种财务对账报表、更多 L2 与稳定币网络支持。
 
 ---
 
