@@ -70,6 +70,7 @@ services:
       - DEMO_RATE_LIMIT_RPM=${DEMO_RATE_LIMIT_RPM:-10}
       - DEMO_WEBHOOK_RECEIVER_ENABLED=true
       - BASE_RPC_URLS=http://anvil:8545
+      - ALLOW_PRIVATE_RPC=true
     volumes:
       - demo_data:/data
     restart: unless-stopped
